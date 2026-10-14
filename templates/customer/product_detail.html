@@ -208,6 +208,143 @@
       fill: #0A0A0A;
     }
 
+    /* ─── SHARE BUTTON + POPUP ────────────────────────────── */
+    /* Same size / shape / hover as .img-wishlist, stacked just below it */
+    .img-share {
+      position: absolute;
+      top: 68px; /* 16px + 44px wishlist + 8px gap */
+      right: 16px;
+      width: 44px;
+      height: 44px;
+      padding: 0;
+      background: rgba(10,10,10,0.7);
+      backdrop-filter: blur(8px);
+      border: 1px solid #E8E8E8;
+      border-radius: 50%;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: all 0.2s;
+    }
+
+    .img-share:hover,
+    .img-share[aria-expanded="true"] {
+      background: rgba(201,169,110,0.15);
+      border-color: #0A0A0A;
+    }
+
+    .img-share svg {
+      width: 18px;
+      height: 18px;
+      stroke: #6B6B6B;
+      fill: none;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      transition: all 0.2s;
+    }
+
+    .img-share:hover svg,
+    .img-share[aria-expanded="true"] svg { stroke: #0A0A0A; }
+
+    /* Desktop fallback: small popover anchored to the button (position set by JS).
+       It lives on <body> (not inside .main-img-wrap, which has overflow:hidden). */
+    .share-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 1000;
+      background: transparent;
+    }
+    .share-backdrop.open { display: block; }
+
+    .share-popup {
+      display: none;
+      position: fixed;
+      z-index: 1001;
+      top: var(--share-top, 0px);
+      left: var(--share-left, 0px);
+      box-sizing: border-box;
+      width: 240px;
+      max-width: calc(100vw - 24px);
+      padding: 6px;
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-lg);
+      font-family: var(--font-body);
+    }
+    .share-popup.open { display: block; animation: shareIn 0.15s ease; }
+
+    .share-popup-title {
+      padding: 10px 12px 6px;
+      font-size: 0.68rem;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--muted-2);
+    }
+
+    .share-opt {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      box-sizing: border-box;
+      width: 100%;
+      min-height: 44px;
+      padding: 0 12px;
+      background: none;
+      border: none;
+      border-radius: var(--radius);
+      font-family: inherit;
+      font-size: 0.88rem;
+      color: #0A0A0A;
+      text-align: left;
+      text-decoration: none;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+    .share-opt:hover,
+    .share-opt:focus-visible { background: var(--black-3); outline: none; }
+
+    .share-opt svg {
+      width: 18px;
+      height: 18px;
+      flex-shrink: 0;
+      stroke: #0A0A0A;
+      fill: none;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    @keyframes shareIn {
+      from { opacity: 0; transform: translateY(-4px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes shareSheetIn {
+      from { transform: translateY(100%); }
+      to   { transform: translateY(0); }
+    }
+
+    /* Mobile: popover becomes a full-width bottom sheet (no overflow possible) */
+    @media (max-width: 768px) {
+      .share-backdrop.open { background: rgba(10,10,10,0.45); }
+      .share-popup {
+        top: auto;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        width: 100%;
+        max-width: 100%;
+        padding: 8px 12px calc(12px + env(safe-area-inset-bottom, 0px));
+        border-width: 1px 0 0;
+        border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+      }
+      .share-popup.open { animation: shareSheetIn 0.2s ease; }
+    }
+
     /* ─── INFO ────────────────────────────────────────────── */
     .info-col { padding-top: 8px; }
 
@@ -612,6 +749,10 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
               <button class="img-wishlist" id="wishlist-toggle-btn" onclick="toggleWishlistProduct()">
                 <svg viewBox="0 0 24 24"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
               </button>
+              <button type="button" class="img-share" id="share-btn" onclick="shareProduct()"
+                aria-label="Share this product" title="Share" aria-haspopup="true" aria-expanded="false">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+              </button>
               <span class="gallery-counter" id="gallery-counter">1 / 1</span>
             </div>
             <button class="gallery-arrow gallery-arrow-prev hidden" id="arrow-prev"
@@ -763,6 +904,28 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
         </ul>
       </div>
     </div>
+  </div>
+
+  <!-- Share fallback popup (desktop popover / mobile bottom sheet) -->
+  <div class="share-backdrop" id="share-backdrop" onclick="closeSharePopup()"></div>
+  <div class="share-popup" id="share-popup" role="menu" aria-label="Share this product">
+    <div class="share-popup-title">Share</div>
+    <button type="button" class="share-opt" id="share-copy" role="menuitem" onclick="copyProductLink()">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+      Copy link
+    </button>
+    <a class="share-opt" id="share-wa" role="menuitem" href="#" target="_blank" rel="noopener noreferrer" onclick="closeSharePopup()">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+      WhatsApp
+    </a>
+    <a class="share-opt" id="share-tg" role="menuitem" href="#" target="_blank" rel="noopener noreferrer" onclick="closeSharePopup()">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+      Telegram
+    </a>
+    <a class="share-opt" id="share-fb" role="menuitem" href="#" target="_blank" rel="noopener noreferrer" onclick="closeSharePopup()">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 2h-3a5 5 0 0 0-5 5v3H7v4h3v8h4v-8h3l1-4h-4V7a1 1 0 0 1 1-1h3z"/></svg>
+      Facebook
+    </a>
   </div>
 
   <div id="toast-container"></div>
@@ -1160,6 +1323,114 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
           </div>
         `).join("");
       } catch(e) {}
+    }
+
+    // ─── SHARE ────────────────────────────────────────────────────────
+    // Always share the clean canonical URL (same value as og:url / rel=canonical),
+    // never window.location, so no query-string / tracking junk is included.
+    const SHARE_URL = {{ product_url | tojson }} || (window.location.origin + window.location.pathname);
+    const shareDesktopMQ = window.matchMedia("(min-width: 769px)");
+    let sharePopupWidth = 0;
+
+    function getShareData() {
+      const name = (product && product.name) || "this product";
+      return {
+        title: `${name} — clovical`,
+        text: `Check out ${name} on clovical`,
+        url: SHARE_URL
+      };
+    }
+
+    async function shareProduct() {
+      if (!product) return;
+      // Native share sheet (most mobile browsers): WhatsApp, Instagram, Telegram, Messages…
+      if (typeof navigator.share === "function") {
+        try {
+          await navigator.share(getShareData());
+          return;
+        } catch (err) {
+          if (err && err.name === "AbortError") return; // user dismissed the sheet
+          // any other failure → fall through to the popup
+        }
+      }
+      openSharePopup();
+    }
+
+    function openSharePopup() {
+      const d = getShareData();
+      const enc = encodeURIComponent;
+      document.getElementById("share-wa").href =
+        `https://wa.me/?text=${enc(d.text + "\n" + d.url)}`;
+      document.getElementById("share-tg").href =
+        `https://t.me/share/url?url=${enc(d.url)}&text=${enc(d.text)}`;
+      document.getElementById("share-fb").href =
+        `https://www.facebook.com/sharer/sharer.php?u=${enc(d.url)}`;
+
+      const btn = document.getElementById("share-btn");
+      const popup = document.getElementById("share-popup");
+      document.getElementById("share-backdrop").classList.add("open");
+      popup.classList.add("open");
+      btn.setAttribute("aria-expanded", "true");
+
+      if (shareDesktopMQ.matches) {
+        // anchor under the button, right-aligned, clamped inside the viewport
+        const r = btn.getBoundingClientRect();
+        const w = popup.offsetWidth, h = popup.offsetHeight, gap = 8, edge = 12;
+        const left = Math.max(edge, Math.min(r.right - w, window.innerWidth - w - edge));
+        let top = r.bottom + gap;
+        if (top + h > window.innerHeight - edge) top = Math.max(edge, r.top - h - gap);
+        popup.style.setProperty("--share-left", left + "px");
+        popup.style.setProperty("--share-top", top + "px");
+        window.addEventListener("scroll", closeSharePopup, { passive: true });
+      }
+      sharePopupWidth = window.innerWidth;
+      window.addEventListener("resize", onShareResize);
+      document.addEventListener("keydown", onShareKeydown);
+      document.getElementById("share-copy").focus({ preventScroll: true });
+    }
+
+    function closeSharePopup() {
+      const popup = document.getElementById("share-popup");
+      if (!popup.classList.contains("open")) return;
+      const hadFocus = popup.contains(document.activeElement);
+      popup.classList.remove("open");
+      document.getElementById("share-backdrop").classList.remove("open");
+      const btn = document.getElementById("share-btn");
+      btn.setAttribute("aria-expanded", "false");
+      window.removeEventListener("scroll", closeSharePopup);
+      window.removeEventListener("resize", onShareResize);
+      document.removeEventListener("keydown", onShareKeydown);
+      if (hadFocus) btn.focus({ preventScroll: true });
+    }
+
+    function onShareKeydown(e) { if (e.key === "Escape") closeSharePopup(); }
+    // ignore height-only resizes (mobile address bar); close when width changes
+    function onShareResize() { if (window.innerWidth !== sharePopupWidth) closeSharePopup(); }
+
+    async function copyProductLink() {
+      let ok = false;
+      try {
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(SHARE_URL);
+          ok = true;
+        }
+      } catch (e) { /* try legacy path below */ }
+      if (!ok) {
+        try {
+          const ta = document.createElement("textarea");
+          ta.value = SHARE_URL;
+          ta.setAttribute("readonly", "");
+          ta.style.cssText = "position:fixed;top:0;left:0;opacity:0;font-size:16px";
+          document.body.appendChild(ta);
+          ta.select();
+          ta.setSelectionRange(0, SHARE_URL.length);
+          ok = document.execCommand("copy");
+          document.body.removeChild(ta);
+        } catch (e) { ok = false; }
+      }
+      closeSharePopup();
+      if (ok) showToast("Link copied!");
+      else showToast("Couldn't copy the link", "error");
     }
 
     loadProduct();
