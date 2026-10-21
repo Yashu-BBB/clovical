@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <link rel="icon" type="image/png" sizes="512x512" href="/static/images/android-chrome-512x512.png">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Microsites — clovical Admin</title>
+  <link rel="stylesheet" href="/static/css/shared.css?v={{ ASSET_V }}">
+  <link rel="stylesheet" href="/static/css/admin.css?v={{ ASSET_V }}">
+  <style>
+    .ms-brand { display:flex; align-items:center; gap:10px; min-width:0; }
+    .ms-logo { width:32px; height:32px; border-radius:8px; object-fit:cover; background:var(--black-3); flex-shrink:0; border:1px solid var(--border); }
+    .ms-url { font-size:0.78rem; color:var(--muted); word-break:break-all; }
+    .form-hint { font-size:0.8rem; color:var(--muted); margin-top:4px; }
+
+    @media (max-width: 760px) {
+      /* Same table-to-card tweaks as admin/shopkeepers.html */
+      .table-card td[data-label="Brand"] { justify-content: flex-start; }
+      .table-card td.td-actions .btn { min-width: 0; flex: 1 1 100%; }
+    }
+  </style>
+</head>
+<body>
+<div class="admin-layout">
+  {% set active = 'microsites' %}
+  {% include 'admin/_sidebar.html' %}
+
+  <div class="admin-main">
+    <div class="admin-topbar">
+      <div style="display:flex;align-items:center;gap:12px">
+        <button class="sidebar-toggle" onclick="document.getElementById('sidebar').classList.toggle('open')">☰</button>
+        <span class="admin-topbar-title">Microsites</span>
+      </div>
+      <button class="btn btn-primary btn-sm" onclick="openModal()">+ New Microsite</button>
+    </div>
+
+    <div class="admin-content">
+      <div class="table-wrap table-card-wrap">
+        <table class="table-card">
+          <thead>
+            <tr><th>Brand</th><th>Live URL</th><th>Template</th><th>Locations</th><th>Actions</th></tr>
+          </thead>
+          <tbody id="ms-body">
+            <tr><td colspan="5" style="text-align:center;padding:32px;color:var(--muted)">Loading...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Create / Edit Microsite Modal -->
+<div class="modal-overlay" id="ms-modal">
+  <div class="modal" style="max-width:600px">
+    <div class="modal-header">
+      <h3 class="modal-title" id="modal-title">New Microsite</h3>
+      <button class="modal-close" onclick="closeModal()">×</button>
+    </div>
+    <div id="modal-alert"></div>
+
+    <div class="form-group">
+      <label class="form-label">Subdomain *</label>
+      <input class="form-control" id="ms-subdomain" maxlength="63" placeholder="e.g. luckyfashion" autocapitalize="none" autocomplete="off">
+      <div class="form-hint" id="ms-subdomain-hint">Lowercase letters, numbers and hyphens only. Cannot be changed after creation.</div>
+    </div>
+
+    <div class="form-group">
+      <label class="form-label">Brand name *</label>
+      <input class="form-control" id="ms-brand" maxlength="200" placeholder="e.g. Lucky Fashion">
+    </div>
+
+    <div class="form-group">
+      <label class="form-label">Logo URL <span style="color:var(--muted);font-weight:400;font-size:0.82rem">— also used as the shop's favicon</span></label>
+      <input class="form-control" id="ms-logo" maxlength="1000" placeholder="https://...">
+    </div>
+
+    <div class="form-group">
+      <label class="form-label">Meta title <span style="color:var(--muted);font-weight:400;font-size:0.82rem">— SEO, optional</span></label>
+      <input class="form-control" id="ms-meta-title" maxlength="300">
+    </div>
+
+    <div class="form-group">
+      <label class="form-label">Meta description <span style="color:var(--muted);font-weight:400;font-size:0.82rem">— SEO, optional</span></label>
+      <textarea class="form-control" id="ms-meta-description" rows="3" maxlength="1000"></textarea>
+    </div>
+
+    <div class="form-row">
+      <div class="form-group">
+        <label class="form-label">Meta keywords <span style="color:var(--muted);font-weight:400;font-size:0.82rem">— optional</span></label>
+        <input class="form-control" id="ms-meta-keywords" maxlength="500" placeholder="comma, separated">
+      </div>
+      <div class="form-group">
+        <label class="form-label">Instagram URL <span style="color:var(--muted);font-weight:400;font-size:0.82rem">— optional</span></label>
+        <input class="form-control" id="ms-instagram" maxlength="1000" placeholder="https://instagram.com/...">
+      </div>
+    </div>
+
+    <div class="form-group">
+      <label class="form-label">Template</label>
+      <select class="form-control" id="ms-template">
+        {% for value, label in template_choices %}
+        <option value="{{ value }}">{{ label }}</option>
+        {% endfor %}
+      </select>
+      <div class="form-hint">Controls the shop page's visual design.</div>
+    </div>
+
+    <div style="display:flex;gap:12px;margin-top:8px">
+      <button class="btn btn-primary btn-lg" style="flex:1" id="submit-btn" onclick="saveMicrosite()">Save</button>
+      <button class="btn btn-outline" onclick="closeModal()">Cancel</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast-container"></div>
+<script src="/static/js/shared.js?v={{ ASSET_V }}"></script>
+<script>
+const TEMPLATE_LABELS = {{ dict(template_choices) | tojson }};
+let editingId = null;
+let baseDomain = {{ base_domain | tojson }};
+let allMicrosites = [];
+
+async function loadMicrosites() {
+  const body = document.getElementById('ms-body');
+  try {
+    const data = await apiFetch('/api/admin/microsites');
+    allMicrosites = data.microsites || [];
+    baseDomain = data.base_domain || baseDomain;
+    renderTable();
+  } catch (e) {
+    body.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:32px;color:var(--muted)">${escapeHtml(e.message || 'Failed to load microsites')}</td></tr>`;
+  }
+}
+
+function renderTable() {
+  const body = document.getElementById('ms-body');
+  if (!allMicrosites.length) {
+    body.innerHTML = '<tr><td colspan="5" style="text-align:center;padding:32px;color:var(--muted)">No microsites yet. Create your first one.</td></tr>';
+    return;
+  }
+  body.innerHTML = allMicrosites.map(m => {
+    const host = `${m.subdomain}.${baseDomain}`;
+    const tpl = m.template_id || 'classic';
+    return `
+    <tr>
+      <td data-label="Brand">
+        <div class="ms-brand">
+          ${m.logo_url ? `<img class="ms-logo" src="${escapeHtml(m.logo_url)}" alt="" loading="lazy">` : ''}
+          <strong>${escapeHtml(m.brand_name)}</strong>
+        </div>
+      </td>
+      <td data-label="Live URL"><a class="ms-url" href="https://${escapeHtml(host)}" target="_blank" rel="noopener">${escapeHtml(host)}</a></td>
+      <td data-label="Template"><span class="badge badge-muted">${escapeHtml(tpl)}</span></td>
+      <td data-label="Locations">${Number(m.location_count) || 0}</td>
+      <td class="td-actions" data-label="Actions">
+        <a class="btn btn-outline btn-sm" href="/admin/microsites/${encodeURIComponent(m.id)}">Locations</a>
+        <button class="btn btn-outline btn-sm" data-action="edit" data-id="${escapeHtml(m.id)}">Edit</button>
+        <button class="btn btn-danger btn-sm" data-action="delete" data-id="${escapeHtml(m.id)}">Delete</button>
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+// One delegated listener instead of inline onclick="..." strings, so admin-entered
+// text never has to be spliced into JavaScript source.
+document.getElementById('ms-body').addEventListener('click', (ev) => {
+  const btn = ev.target.closest('button[data-action]');
+  if (!btn) return;
+  const m = allMicrosites.find(x => x.id === btn.dataset.id);
+  if (!m) return;
+  if (btn.dataset.action === 'edit') openEdit(m);
+  if (btn.dataset.action === 'delete') deleteMicrosite(m);
+});
+
+function fillForm(m) {
+  const sub = document.getElementById('ms-subdomain');
+  sub.value = m ? m.subdomain : '';
+  sub.disabled = !!m;                                   // immutable after creation
+  document.getElementById('ms-subdomain-hint').textContent = m
+    ? `Live at ${m.subdomain}.${baseDomain} — the subdomain cannot be changed.`
+    : 'Lowercase letters, numbers and hyphens only. Cannot be changed after creation.';
+  document.getElementById('ms-brand').value = m ? (m.brand_name || '') : '';
+  document.getElementById('ms-logo').value = m ? (m.logo_url || '') : '';
+  document.getElementById('ms-meta-title').value = m ? (m.meta_title || '') : '';
+  document.getElementById('ms-meta-description').value = m ? (m.meta_description || '') : '';
+  document.getElementById('ms-meta-keywords').value = m ? (m.meta_keywords || '') : '';
+  document.getElementById('ms-instagram').value = m ? (m.instagram_url || '') : '';
+  const tpl = document.getElementById('ms-template');
+  tpl.value = (m && m.template_id && TEMPLATE_LABELS[m.template_id]) ? m.template_id : 'classic';
+  document.getElementById('modal-alert').innerHTML = '';
+}
+
+function openModal() {
+  editingId = null;
+  document.getElementById('modal-title').textContent = 'New Microsite';
+  fillForm(null);
+  document.getElementById('ms-modal').classList.add('open');
+}
+
+function openEdit(m) {
+  editingId = m.id;
+  document.getElementById('modal-title').textContent = 'Edit Microsite';
+  fillForm(m);
+  document.getElementById('ms-modal').classList.add('open');
+}
+
+function closeModal() { document.getElementById('ms-modal').classList.remove('open'); }
+
+async function saveMicrosite() {
+  const btn = document.getElementById('submit-btn');
+  const data = {
+    brand_name: document.getElementById('ms-brand').value.trim(),
+    logo_url: document.getElementById('ms-logo').value.trim() || null,
+    meta_title: document.getElementById('ms-meta-title').value.trim() || null,
+    meta_description: document.getElementById('ms-meta-description').value.trim() || null,
+    meta_keywords: document.getElementById('ms-meta-keywords').value.trim() || null,
+    instagram_url: document.getElementById('ms-instagram').value.trim() || null,
+    template_id: document.getElementById('ms-template').value,
+  };
+  if (!editingId) data.subdomain = document.getElementById('ms-subdomain').value.trim().toLowerCase();
+
+  if (!data.brand_name || (!editingId && !data.subdomain)) {
+    document.getElementById('modal-alert').innerHTML = '<div class="alert alert-danger">Subdomain and brand name are required</div>';
+    return;
+  }
+
+  btn.disabled = true; btn.textContent = 'Saving...';
+  try {
+    const url = editingId ? `/api/admin/microsites/${encodeURIComponent(editingId)}` : '/api/admin/microsites';
+    await apiFetch(url, { method: editingId ? 'PUT' : 'POST', body: JSON.stringify(data) });
+    showToast(editingId ? 'Microsite updated! ✅' : 'Microsite created! ✅');
+    closeModal();
+    loadMicrosites();
+  } catch (e) {
+    document.getElementById('modal-alert').innerHTML = `<div class="alert alert-danger">${escapeHtml(e.message || 'Failed to save microsite')}</div>`;
+  }
+  btn.disabled = false; btn.textContent = 'Save';
+}
+
+async function deleteMicrosite(m) {
+  if (!confirm(`Delete "${m.brand_name}" (${m.subdomain}.${baseDomain}) and all its locations? This cannot be undone.`)) return;
+  try {
+    await apiFetch(`/api/admin/microsites/${encodeURIComponent(m.id)}`, { method: 'DELETE' });
+    showToast('Microsite deleted', 'warning');
+    loadMicrosites();
+  } catch (e) {
+    showToast(e.message || 'Failed to delete microsite', 'error');
+  }
+}
+
+async function logout() {
+  await apiFetch('/api/auth/logout', { method: 'POST' });
+  window.location = '/admin/login';
+}
+
+loadMicrosites();
+</script>
+</body>
+</html>

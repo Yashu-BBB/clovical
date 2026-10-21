@@ -1,0 +1,259 @@
+{% extends "microsites/base.html" %}
+
+{% block body %}
+<div class="drft">
+
+  <header class="drft-header">
+    <div class="drft-header-inner">
+      <a href="#" class="drft-wordmark" onclick="return false;">
+        {% if microsite.logo_url %}
+          <img src="{{ microsite.logo_url }}" alt="{{ microsite.brand_name }} logo" class="drft-wordmark-img">
+        {% else %}
+          {{ microsite.brand_name }}.
+        {% endif %}
+      </a>
+
+      <nav class="drft-nav" aria-label="Categories">
+        {% if categories %}
+          {% for cat in categories[:5] %}
+            <a href="#drft-products" data-drft-nav-category="{{ cat.name }}">{{ cat.name }}</a>
+          {% endfor %}
+        {% else %}
+          <a href="#drft-products">Shop</a>
+        {% endif %}
+      </nav>
+
+      <div class="drft-header-actions">
+        <button type="button" class="drft-icon-btn" id="drft-search-toggle" aria-expanded="false" aria-controls="drft-search-bar" aria-label="Search products">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="1.8"/><path d="m20 20-3.5-3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </button>
+        <a href="#drft-products" class="drft-shop-btn">Shop</a>
+      </div>
+    </div>
+
+    <div class="drft-search-bar" id="drft-search-bar" hidden>
+      <input type="text" id="drft-search-input" placeholder="Search {{ microsite.brand_name }} products…" aria-label="Search products">
+    </div>
+  </header>
+
+  <section class="drft-hero">
+    <div class="drft-hero-left">
+      <span class="drft-hero-tag">Official showcase</span>
+      <h1 class="drft-headline">{{ microsite.meta_description or ("Shop the latest from " ~ microsite.brand_name) }}</h1>
+      <div class="drft-hero-ctas">
+        <a href="#drft-products" class="drft-btn-primary">Shop now</a>
+        {% if locations|length > 0 %}
+          <a href="#drft-locations" class="drft-btn-secondary">Find a store</a>
+        {% endif %}
+      </div>
+    </div>
+    <div class="drft-hero-right">
+      {% if featured_product %}
+        <div class="drft-hero-card">
+          {% if featured_product.image_url %}
+            <img src="{{ featured_product.image_url }}" alt="{{ featured_product.name }}">
+          {% endif %}
+          <div class="drft-hero-card-info">
+            <p class="drft-hero-card-name">{{ featured_product.name }}</p>
+            {% if featured_product.price_display %}<p class="drft-hero-card-price">{{ featured_product.price_display }}</p>{% endif %}
+          </div>
+        </div>
+      {% else %}
+        <div class="drft-hero-colorblock" aria-hidden="true"></div>
+      {% endif %}
+    </div>
+  </section>
+
+  {% if categories %}
+  <section class="drft-categories" aria-label="Shop by category">
+    {% set drft_icons = [
+      '<path d="M8 4 4 8v20h24V8l-4-4M8 4l4 4h8l4-4" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" fill="none"/>',
+      '<circle cx="16" cy="9" r="4" stroke="currentColor" stroke-width="1.7" fill="none"/><path d="M6 28c0-6 4.5-10 10-10s10 4 10 10" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round"/>',
+      '<path d="M6 14h20l2 6a4 4 0 0 1-4 5H8a4 4 0 0 1-4-5l2-6Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" fill="none"/><path d="M11 14v-3a5 5 0 0 1 10 0v3" stroke="currentColor" stroke-width="1.7" fill="none"/>',
+      '<rect x="5" y="9" width="22" height="15" rx="2" stroke="currentColor" stroke-width="1.7" fill="none"/><path d="M5 14h22" stroke="currentColor" stroke-width="1.7"/>',
+      '<path d="M4 24 14 8l5 8 4-5 5 13H4Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" fill="none"/>'
+    ] %}
+    <div class="drft-categories-grid">
+      {% for cat in categories[:8] %}
+      <button type="button" class="drft-category-tile" data-drft-filter-category="{{ cat.name }}">
+        <svg class="drft-cat-icon" viewBox="0 0 32 32" fill="none" aria-hidden="true">{{ drft_icons[loop.index0 % drft_icons|length] | safe }}</svg>
+        <span class="drft-cat-name">{{ cat.name }}</span>
+      </button>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+
+  <section class="drft-products" id="drft-products">
+    <div class="drft-products-head">
+      <h2>Shop {{ microsite.brand_name }}</h2>
+      <a href="#drft-products" class="drft-view-all">View all</a>
+    </div>
+
+    {% if genders %}
+    <div class="drft-gender-filter" role="group" aria-label="Filter by">
+      <button type="button" class="drft-filter-btn is-active" data-drft-gender-filter="all">All</button>
+      {% for g in genders %}
+      <button type="button" class="drft-filter-btn" data-drft-gender-filter="{{ g }}">{{ g }}</button>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    <p class="drft-empty-filter-msg" id="drft-empty-filter-msg" hidden>No products match this filter.</p>
+
+    {% if products|length == 0 %}
+      <div class="drft-empty-state">
+        <p class="drft-empty-title">New arrivals are on their way</p>
+        <p class="drft-empty-copy">{{ microsite.brand_name }} is restocking — check back soon.</p>
+      </div>
+    {% else %}
+    <div class="drft-product-grid" id="drft-product-grid">
+      {% for p in products %}
+      <a class="drft-product-card"
+         href="{{ p.product_url }}"
+         target="_blank" rel="noopener"
+         data-drft-category="{{ p.category or '' }}"
+         data-drft-gender="{{ p.gender or '' }}"
+         data-drft-name="{{ (p.name or '')|lower }}">
+        <div class="drft-product-image-wrap">
+          {% if p.image_url %}
+            <img src="{{ p.image_url }}" alt="{{ p.name }}" loading="lazy">
+          {% else %}
+            <div class="drft-product-placeholder" aria-hidden="true"></div>
+          {% endif %}
+        </div>
+        <div class="drft-product-info">
+          <p class="drft-product-name">{{ p.name }}</p>
+          {% if p.price_display %}<p class="drft-product-price">{{ p.price_display }}</p>{% endif %}
+        </div>
+      </a>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </section>
+
+  {% if locations|length > 0 %}
+  <section class="drft-locations" id="drft-locations">
+    <div class="drft-products-head">
+      <h2>Find us</h2>
+    </div>
+    <div class="drft-location-cards">
+      {% for loc in locations %}
+      <div class="drft-location-card" id="loc-{{ loc.id }}">
+        <h3>{{ loc.location_name }}</h3>
+        {% if loc.rating or loc.review_count %}
+          <p class="drft-trust-strip">
+            {% if loc.rating %}<span class="drft-trust-stars" aria-hidden="true">★</span>{{ "%.1f"|format(loc.rating) }}{% endif %}{% if loc.review_count %} <span class="drft-trust-count">({{ loc.review_count }} review{{ "s" if loc.review_count != 1 else "" }})</span>{% endif %}
+          </p>
+        {% endif %}
+        {% if loc.review_quote %}<p class="drft-review-quote">&ldquo;{{ loc.review_quote }}&rdquo;</p>{% endif %}
+        {% if loc.address_text %}<p class="drft-location-line">{{ loc.address_text }}</p>{% endif %}
+        {% if loc.contact_info %}<p class="drft-location-line">{{ loc.contact_info }}</p>{% endif %}
+        {% if loc.hours_summary %}<p class="drft-hours-line">{{ loc.hours_summary }}</p>{% endif %}
+        {% if loc.maps_url %}
+          <a class="drft-location-link" href="{{ loc.maps_url }}" target="_blank" rel="noopener">View on Maps →</a>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+
+  {% if microsite.instagram_url %}
+  <section class="drft-social">
+    <a class="drft-instagram-link" href="{{ microsite.instagram_url }}" target="_blank" rel="noopener">
+      <svg class="drft-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="5" stroke="currentColor" stroke-width="1.6"/><circle cx="12" cy="12" r="4" stroke="currentColor" stroke-width="1.6"/><circle cx="17.2" cy="6.8" r="1.1" fill="currentColor"/></svg>
+      Follow us on Instagram
+    </a>
+  </section>
+  {% endif %}
+
+  <footer class="drft-footer">
+    <div class="drft-footer-inner">
+      <a class="drft-powered-badge" href="{{ clovical_base_url }}" target="_blank" rel="noopener">
+        Powered by <strong>clovical</strong>
+      </a>
+      <p class="drft-legal-links">
+        <a href="{{ clovical_base_url }}/privacy-policy" target="_blank" rel="noopener">Privacy Policy</a>
+        <span aria-hidden="true">·</span>
+        <a href="{{ clovical_base_url }}/terms-and-conditions" target="_blank" rel="noopener">Terms &amp; Conditions</a>
+        <span aria-hidden="true">·</span>
+        <a href="{{ clovical_base_url }}/cookie-policy" target="_blank" rel="noopener">Cookie Policy</a>
+      </p>
+      <p class="drft-credit">Created by Yashwanth B</p>
+    </div>
+  </footer>
+</div>
+
+<script>
+(function () {
+  var searchToggle = document.getElementById('drft-search-toggle');
+  var searchBar = document.getElementById('drft-search-bar');
+  var searchInput = document.getElementById('drft-search-input');
+  if (searchToggle && searchBar) {
+    searchToggle.addEventListener('click', function () {
+      var isHidden = searchBar.hasAttribute('hidden');
+      if (isHidden) {
+        searchBar.removeAttribute('hidden');
+        searchToggle.setAttribute('aria-expanded', 'true');
+        searchInput.focus();
+      } else {
+        searchBar.setAttribute('hidden', '');
+        searchToggle.setAttribute('aria-expanded', 'false');
+      }
+    });
+  }
+
+  var cards = Array.prototype.slice.call(document.querySelectorAll('.drft-product-card'));
+  var genderBtns = Array.prototype.slice.call(document.querySelectorAll('[data-drft-gender-filter]'));
+  var categoryTiles = Array.prototype.slice.call(document.querySelectorAll('[data-drft-filter-category]'));
+  var emptyMsg = document.getElementById('drft-empty-filter-msg');
+  var state = { gender: 'all', category: null, search: '' };
+
+  function applyFilter() {
+    var visibleCount = 0;
+    cards.forEach(function (card) {
+      var matchesGender = state.gender === 'all' || card.getAttribute('data-drft-gender') === state.gender;
+      var matchesCategory = !state.category || card.getAttribute('data-drft-category') === state.category;
+      var matchesSearch = !state.search || card.getAttribute('data-drft-name').indexOf(state.search) !== -1;
+      var visible = matchesGender && matchesCategory && matchesSearch;
+      card.style.display = visible ? '' : 'none';
+      if (visible) visibleCount++;
+    });
+    if (emptyMsg) emptyMsg.hidden = visibleCount !== 0;
+  }
+
+  genderBtns.forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      genderBtns.forEach(function (b) { b.classList.remove('is-active'); });
+      btn.classList.add('is-active');
+      state.gender = btn.getAttribute('data-drft-gender-filter');
+      applyFilter();
+    });
+  });
+
+  categoryTiles.forEach(function (tile) {
+    tile.addEventListener('click', function () {
+      var value = tile.getAttribute('data-drft-filter-category');
+      var alreadyActive = tile.classList.contains('is-active');
+      categoryTiles.forEach(function (t) { t.classList.remove('is-active'); });
+      if (alreadyActive) {
+        state.category = null;
+      } else {
+        tile.classList.add('is-active');
+        state.category = value;
+      }
+      document.getElementById('drft-products').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      applyFilter();
+    });
+  });
+
+  if (searchInput) {
+    searchInput.addEventListener('input', function () {
+      state.search = searchInput.value.trim().toLowerCase();
+      applyFilter();
+    });
+  }
+})();
+</script>
+{% endblock %}

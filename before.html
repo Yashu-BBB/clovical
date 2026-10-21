@@ -1,0 +1,955 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <link rel="icon" href="/static/images/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="512x512" href="/static/images/android-chrome-512x512.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="/static/images/favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="/static/images/favicon-16x16.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/images/apple-touch-icon.png">
+  <link rel="manifest" href="/static/images/site.webmanifest">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>clovical — Curated Fashion from Local Boutiques</title>
+  <meta name="description" content="clovical connects local boutique shops with online shoppers, offering curated, quality fashion for Boys &amp; Girls, sourced from real local sellers.">
+  <link rel="canonical" href="https://www.clovical.in/">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://www.clovical.in/">
+  <meta property="og:site_name" content="clovical">
+  <meta property="og:title" content="clovical — Curated Fashion from Local Boutiques">
+  <meta property="og:description" content="clovical connects local boutique shops with online shoppers, offering curated, quality fashion for Boys &amp; Girls, sourced from real local sellers.">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="clovical — Curated Fashion from Local Boutiques">
+  <meta name="twitter:description" content="clovical connects local boutique shops with online shoppers, offering curated, quality fashion for Boys &amp; Girls, sourced from real local sellers.">
+  <link rel="stylesheet" href="/static/css/shared.css?v=1792016668">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "Organization", "@id": "https://www.clovical.in/#organization", "name": "clovical", "url": "https://www.clovical.in/", "logo": "https://www.clovical.in/static/images/android-chrome-512x512.png", "description": "clovical connects local boutique shops with online shoppers, offering curated, quality fashion for Boys & Girls, sourced from real local sellers.", "areaServed": {"@type": "Country", "name": "India"}, "contactPoint": {"@type": "ContactPoint", "contactType": "customer support", "email": "eclovical@gmail.com", "areaServed": "IN"}}</script>
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebSite", "@id": "https://www.clovical.in/#website", "name": "clovical", "url": "https://www.clovical.in/", "description": "clovical connects local boutique shops with online shoppers, offering curated, quality fashion for Boys & Girls, sourced from real local sellers.", "inLanguage": "en-IN", "publisher": {"@id": "https://www.clovical.in/#organization"}, "potentialAction": {"@type": "SearchAction", "target": {"@type": "EntryPoint", "urlTemplate": "https://www.clovical.in/products?search={search_term_string}"}, "query-input": "required name=search_term_string"}}</script>
+  <style>
+    /* ─── HERO ───────────────────────────────────────────────── */
+    .hero {
+      position: relative;
+      height: 100vh;
+      min-height: 600px;
+      display: flex;
+      align-items: flex-end;
+      overflow: hidden;
+
+      /* Full-bleed photo background */
+      background-image: url('https://images.unsplash.com/photo-1489987707025-afc232f7ea0f?w=1200&auto=format&fit=crop&q=80');
+      background-size: cover;
+      background-position: center;
+      background-repeat: no-repeat;
+      background-attachment: fixed; /* parallax on desktop */
+    }
+
+    /* Dark overlay so text stays legible */
+    .hero::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.45);
+      z-index: 1;
+    }
+
+    /* Extra bottom-gradient for text contrast */
+    .hero::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(
+        to top,
+        rgba(0, 0, 0, 0.55) 0%,
+        rgba(0, 0, 0, 0.10) 50%,
+        transparent 100%
+      );
+      z-index: 1;
+    }
+
+    .hero-content {
+      position: relative;
+      z-index: 2;
+      width: 100%;
+      padding: 0 32px 72px;
+      max-width: 1320px;
+      margin: 0 auto;
+    }
+
+    .hero-eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 0.7rem;
+      letter-spacing: 0.25em;
+      text-transform: uppercase;
+      color: rgba(255, 255, 255, 0.75);
+      margin-bottom: 20px;
+    }
+
+    .hero-eyebrow::before {
+      content: '';
+      width: 32px;
+      height: 1px;
+      background: rgba(255, 255, 255, 0.75);
+    }
+
+    .hero-title {
+      font-family: var(--font-display);
+      font-size: clamp(3rem, 8vw, 6.5rem);
+      font-weight: 900;
+      line-height: 0.95;
+      color: #FFFFFF;
+      margin-bottom: 28px;
+      letter-spacing: -0.02em;
+    }
+
+    .hero-title em {
+      font-style: italic;
+      color: #FFFFFF;
+    }
+
+    .hero-sub {
+      font-size: 0.92rem;
+      color: rgba(255, 255, 255, 0.80);
+      max-width: 420px;
+      line-height: 1.7;
+      margin-bottom: 40px;
+    }
+
+    .hero-actions {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      align-items: center;
+      flex-direction: column;
+      align-items: flex-start;
+    }
+    /* SHOP GIRLS — white bg, black text */
+    .hero-btn-girls {
+      background: #FFFFFF;
+      color: #0A0A0A;
+      border: none;
+      padding: 16px 32px;
+      border-radius: 4px;
+      font-family: var(--font-body);
+      font-size: 0.78rem;
+      font-weight: 600;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      cursor: pointer;
+      transition: all 0.22s;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      white-space: nowrap;
+    }
+    .hero-btn-girls:hover {
+      background: #F0F0F0;
+      transform: translateY(-1px);
+      box-shadow: 0 4px 16px rgba(0,0,0,0.25);
+    }
+
+    /* SHOP BOYS — transparent, white border & text */
+    .hero-btn-boys {
+      background: transparent;
+      color: #F5F0E8;
+      border: 1px solid #F5F0E8;
+      padding: 16px 32px;
+      border-radius: 4px;
+      font-family: var(--font-body);
+      font-size: 0.78rem;
+      font-weight: 600;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      cursor: pointer;
+      transition: all 0.22s;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      white-space: nowrap;
+    }
+   .hero-btn-boys:hover {
+      background: rgba(201, 169, 110, 0.15);
+      border-color: #F5F0E8;
+      transform: translateY(-1px);
+    }
+
+    .hero-stats {
+      position: absolute;
+      top: 32px;
+      right: 32px;
+      z-index: 2;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+      text-align: right;
+    }
+
+    .hero-stat-num {
+      font-family: var(--font-display);
+      font-size: 2rem;
+      font-weight: 700;
+      color: #FFFFFF;
+      line-height: 1;
+    }
+
+    .hero-stat-label {
+      font-size: 0.65rem;
+      letter-spacing: 0.15em;
+      text-transform: uppercase;
+      color: rgba(255, 255, 255, 0.6);
+    }
+
+    /* Photo credit — bottom right, subtle */
+    .hero-credit {
+      position: absolute;
+      bottom: 16px;
+      right: 20px;
+      z-index: 2;
+      font-size: 0.62rem;
+      color: rgba(255, 255, 255, 0.5);
+      letter-spacing: 0.06em;
+      font-family: var(--font-body);
+    }
+    .hero-credit a {
+      color: inherit;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+
+    /* ─── TRUST STRIP ────────────────────────────────────────── */
+    .trust-strip {
+      background: #0A0A0A;
+      border-top: 1px solid #0A0A0A;
+      border-bottom: 1px solid #0A0A0A;
+      padding: 16px 32px;
+      display: flex;
+      justify-content: center;
+      gap: 40px;
+      flex-wrap: wrap;
+    }
+
+    .trust-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 0.75rem;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: rgba(255,255,255,0.75);
+      font-weight: 500;
+    }
+
+    .trust-item svg {
+      width: 16px;
+      height: 16px;
+      stroke: #FFFFFF;
+      fill: none;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      flex-shrink: 0;
+    }
+
+    /* ─── GENDER TOGGLE ──────────────────────────────────────── */
+    .gender-section { padding: 64px 0 0; }
+
+    .gender-toggle-wrap {
+      display: flex;
+      align-items: center;
+      gap: 0;
+      width: fit-content;
+      margin: 0 auto 56px;
+      border: 1px solid #E8E8E8;
+      border-radius: 999px;
+      padding: 4px;
+      background: #F5F5F5;
+    }
+
+    .gender-btn {
+      padding: 11px 36px;
+      border-radius: 999px;
+      border: none;
+      font-family: var(--font-body);
+      font-size: 0.75rem;
+      font-weight: 600;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      cursor: pointer;
+      transition: all 0.3s ease;
+      background: transparent;
+      color: #9B9B9B;
+    }
+
+    .gender-btn.active {
+      background: #0A0A0A;
+      color: #FFFFFF;
+      box-shadow: 0 2px 12px rgba(0,0,0,0.2);
+    }
+
+    .gender-btn:hover:not(.active) { color: #0A0A0A; }
+
+    /* ─── CATEGORY PILLS ─────────────────────────────────────── */
+    .cats-scroll {
+      display: flex;
+      gap: 10px;
+      overflow-x: auto;
+      padding-bottom: 4px;
+      scrollbar-width: none;
+      margin-bottom: 40px;
+    }
+    .cats-scroll::-webkit-scrollbar { display: none; }
+
+    .cat-pill {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 20px;
+      border-radius: 999px;
+      border: 1px solid #E8E8E8;
+      background: transparent;
+      cursor: pointer;
+      font-size: 0.75rem;
+      font-weight: 500;
+      letter-spacing: 0.08em;
+      color: #6B6B6B;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: all 0.2s;
+    }
+
+    .cat-pill:hover { border-color: #0A0A0A; color: #0A0A0A; }
+
+    .cat-pill.active {
+      background: #0A0A0A;
+      border-color: #0A0A0A;
+      color: #FFFFFF;
+    }
+
+    /* ─── GENDER PANELS ──────────────────────────────────────── */
+    .gender-panel { display: none; }
+    .gender-panel.active { display: block; }
+
+    /* ─── HOW TO ORDER BANNER ────────────────────────────────── */
+    .order-banner {
+      background: #F5F5F5;
+      border: 1px solid #E8E8E8;
+      border-radius: var(--radius);
+      padding: 24px 32px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+      margin: 64px 0 0;
+      flex-wrap: wrap;
+    }
+
+    .order-banner-left {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+
+    .order-banner-icon {
+      width: 48px;
+      height: 48px;
+      background: rgba(37,211,102,0.12);
+      border: 1px solid rgba(37,211,102,0.25);
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .order-banner-icon svg { width: 22px; height: 22px; fill: #25D366; }
+
+    .order-banner-text h4 {
+      font-family: var(--font-display);
+      font-size: 1rem;
+      font-weight: 600;
+      color: #0A0A0A;
+      margin-bottom: 2px;
+    }
+
+    .order-banner-text p { font-size: 0.82rem; color: #6B6B6B; }
+
+    .order-steps { display: flex; align-items: center; gap: 0; flex-wrap: wrap; }
+
+    .order-step {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.72rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #6B6B6B;
+      font-weight: 500;
+    }
+
+    .order-step-num {
+      width: 22px;
+      height: 22px;
+      background: #FFFFFF;
+      border: 1px solid #E8E8E8;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.62rem;
+      color: #0A0A0A;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+
+    .order-step-arrow {
+      width: 20px;
+      height: 1px;
+      background: #E8E8E8;
+      margin: 0 8px;
+    }
+
+    /* ─── HELP & RETURN POLICY ───────────────────────────────── */
+    .help-section {
+      padding: 80px 0;
+      border-top: 1px solid #E8E8E8;
+    }
+
+    .help-header {
+      text-align: center;
+      max-width: 560px;
+      margin: 0 auto 40px;
+    }
+
+    .help-title {
+      font-family: var(--font-display);
+      font-size: clamp(1.6rem, 4vw, 2.2rem);
+      font-weight: 700;
+      color: #0A0A0A;
+      margin-bottom: 16px;
+      letter-spacing: -0.01em;
+    }
+
+    .help-email-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-family: var(--font-body);
+      font-size: 1.05rem;
+      font-weight: 600;
+      color: #0A0A0A;
+      text-decoration: none;
+      border-bottom: 1px solid #0A0A0A;
+      padding-bottom: 2px;
+      transition: opacity 0.2s;
+    }
+
+    .help-email-link:hover { opacity: 0.6; }
+
+    .help-email-link svg {
+      width: 18px;
+      height: 18px;
+      stroke: #0A0A0A;
+      fill: none;
+      stroke-width: 1.8;
+      flex-shrink: 0;
+    }
+
+    .help-email-sub {
+      margin-top: 10px;
+      font-size: 0.82rem;
+      color: #6B6B6B;
+    }
+
+    .policy-card {
+      max-width: 680px;
+      margin: 0 auto;
+      background: #FFFFFF;
+      border: 1px solid #E8E8E8;
+      border-radius: var(--radius);
+      padding: 36px 40px;
+    }
+
+    .policy-card-header {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 24px;
+      padding-bottom: 20px;
+      border-bottom: 1px solid #E8E8E8;
+    }
+
+    .policy-card-header svg {
+      width: 22px;
+      height: 22px;
+      stroke: #0A0A0A;
+      fill: none;
+      stroke-width: 1.6;
+      flex-shrink: 0;
+    }
+
+    .policy-card-header h3 {
+      font-family: var(--font-display);
+      font-size: 1.15rem;
+      font-weight: 700;
+      color: #0A0A0A;
+    }
+
+    .policy-block { margin-bottom: 22px; }
+    .policy-block:last-child { margin-bottom: 0; }
+
+    .policy-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .policy-row:last-child { margin-bottom: 0; }
+
+    .policy-icon {
+      flex-shrink: 0;
+      width: 22px;
+      height: 22px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 50%;
+      font-size: 0.75rem;
+      margin-top: 1px;
+    }
+    .policy-icon.accept { background: rgba(22,163,74,0.12); color: #16A34A; }
+    .policy-icon.reject { background: rgba(220,38,38,0.12); color: #DC2626; }
+    .policy-icon.warn   { background: rgba(217,119,6,0.12); color: #D97706; }
+
+    .policy-text {
+      font-size: 0.88rem;
+      line-height: 1.6;
+      color: #2A2A2A;
+    }
+
+    .policy-list {
+      list-style: none;
+      margin-top: 8px;
+      padding-left: 2px;
+    }
+
+    .policy-list li {
+      font-size: 0.85rem;
+      color: #4A4A4A;
+      line-height: 1.9;
+      padding-left: 16px;
+      position: relative;
+    }
+
+    .policy-list li::before {
+      content: '';
+      position: absolute;
+      left: 0;
+      top: 12px;
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: #9B9B9B;
+    }
+
+    .footer-email-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: inherit;
+      text-decoration: none;
+    }
+    .footer-email-link:hover { text-decoration: underline; }
+
+    @media (max-width: 768px) {
+      .help-section { padding: 56px 0; }
+      .policy-card { padding: 28px 22px; }
+      .help-email-link { font-size: 0.95rem; }
+      .hero { min-height: 85vh; }
+      .hero-content { padding: 0 20px 60px; }
+      .hero-title { font-size: clamp(2.4rem, 12vw, 4rem); }
+      .hero-stats { display: none; }
+      .trust-strip { gap: 20px; padding: 14px 20px; }
+      .trust-item { font-size: 0.68rem; }
+      .gender-toggle-wrap { margin-bottom: 36px; }
+      .gender-btn { padding: 10px 24px; font-size: 0.72rem; }
+      .order-banner { padding: 20px; }
+      .order-steps { display: none; }
+      .hero-btn-girls,
+      .hero-btn-boys { width: 100%; justify-content: center; padding: 14px 24px; }
+      .hero-actions { width: 100%;}
+    }
+  </style>
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-5VPGBWNH');</script>
+<!-- End Google Tag Manager -->
+</head>
+<body>
+<!-- Google Tag Manager (noscript) -->
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-5VPGBWNH"
+height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+<!-- End Google Tag Manager (noscript) -->
+
+  <!-- NAVBAR -->
+  <nav class="navbar">
+    <a href="/" class="nav-logo">clovical</a>
+    <div class="nav-links">
+      <a href="/">Home</a>
+      <a href="/products?gender=Girls" class="girls-nav-link">Girls</a>
+      <a href="/products?gender=Boys">Boys</a>
+      <a href="/my-orders">My Orders</a>
+      <a href="/wishlist">Wishlist</a>
+    </div>
+    <div class="nav-actions">
+      <button class="nav-icon-btn" onclick="window.location='/my-orders'" title="My Orders">
+        <svg viewBox="0 0 24 24"><path d="M20 7 12 3 4 7v10l8 4 8-4V7Z"/><path d="M4 7l8 4 8-4"/><path d="M12 11v10"/></svg>
+      </button>
+      <button class="nav-icon-btn" onclick="window.location='/wishlist'" title="Wishlist">
+        <svg viewBox="0 0 24 24"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+        <span id="wishlist-badge" class="nav-badge" style="display:none">0</span>
+      </button>
+      <button class="nav-icon-btn" onclick="window.location='/cart'" title="Cart">
+        <svg viewBox="0 0 24 24"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
+        <span id="cart-badge" class="nav-badge" style="display:none">0</span>
+      </button>
+      <button class="hamburger" id="hamburger-btn" onclick="toggleMobileMenu()" aria-label="Menu">
+        <svg viewBox="0 0 24 24" stroke-width="1.5" stroke-linecap="round" fill="none" stroke="currentColor"><line x1="3" y1="7" x2="21" y2="7"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="17" x2="21" y2="17"/></svg>
+      </button>
+    </div>
+  </nav>
+
+  <!-- MOBILE NAV -->
+  <div id="mobile-nav" class="mobile-nav">
+    <a href="/">Home</a>
+    <a href="/products?gender=Girls" class="girls-nav-link">Girls Collection</a>
+    <a href="/products?gender=Boys">Boys Collection</a>
+    <a href="/my-orders">My Orders</a>
+    <a href="/wishlist">Wishlist</a>
+    <a href="/cart">Cart</a>
+  </div>
+
+  <!-- HERO -->
+  <section class="hero">
+    <div class="hero-bg"></div>
+
+    <div class="hero-stats">
+      <div>
+        <div class="hero-stat-num">500+</div>
+        <div class="hero-stat-label">Styles</div>
+      </div>
+      <div>
+        <div class="hero-stat-num">COD</div>
+        <div class="hero-stat-label">Available</div>
+      </div>
+    </div>
+
+    <div class="hero-content">
+      <div class="hero-eyebrow">New Collection 2026</div>
+      <h1 class="hero-title">
+        Wear the<br>
+        <em>Story</em>
+      </h1>
+      <p class="hero-sub">Curated fashion for Boys & Girls — from local boutiques, delivered across India.</p>
+      <div class="hero-actions">
+        <a href="/products?gender=Girls" id="hero-btn-girls" class="btn btn-primary btn-lg">Shop Girls</a>
+        <a href="/products?gender=Boys" id="hero-btn-boys" class="btn btn-primary btn-lg">Shop Boys</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- TRUST STRIP -->
+  <div class="trust-strip">
+    <div class="trust-item">
+      <svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
+      100% Genuine Products
+    </div>
+    <div class="trust-item">
+      <svg viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07A19.5 19.5 0 0 1 4.69 12 19.79 19.79 0 0 1 1.61 3.45 2 2 0 0 1 3.59 1h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L7.91 8.6a16 16 0 0 0 5.5 5.5l.91-.91a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 21 15.46v1.46z"/></svg>
+      Customer Support
+    </div>
+    <div class="trust-item">
+      <svg viewBox="0 0 24 24"><path d="M1 4v6h6"/><path d="M23 20v-6h-6"/><path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10m22 4-4.64 4.36A9 9 0 0 1 3.51 15"/></svg>
+      Easy Returns
+    </div>
+  </div>
+
+  <!-- SHOP BY GENDER -->
+  <section class="gender-section">
+    <div class="container">
+
+      <div class="gender-toggle-wrap" id="gender-toggle-wrap">
+        <button class="gender-btn active" id="btn-Girls" onclick="switchGender('Girls')">Girls</button>
+        <button class="gender-btn" id="btn-Boys" onclick="switchGender('Boys')">Boys</button>
+      </div>
+
+      <!-- GIRLS PANEL -->
+      <div class="gender-panel active" id="panel-Girls">
+        <div class="cats-scroll" id="cats-Girls">
+          <div class="cat-pill active" onclick="filterCat('Girls', null, this)">All</div>
+        </div>
+        <div class="section-header">
+          <div>
+            <div class="section-eyebrow">Girls Collection</div>
+            <h2 class="section-title" id="girls-title">Featured</h2>
+          </div>
+          <a href="/products?gender=Girls" class="btn btn-ghost btn-sm">View All</a>
+        </div>
+        <div class="product-grid" id="grid-Girls"></div>
+      </div>
+
+      <!-- BOYS PANEL -->
+      <div class="gender-panel" id="panel-Boys">
+        <div class="cats-scroll" id="cats-Boys">
+          <div class="cat-pill active" onclick="filterCat('Boys', null, this)">All</div>
+        </div>
+        <div class="section-header">
+          <div>
+            <div class="section-eyebrow">Boys Collection</div>
+            <h2 class="section-title" id="boys-title">Featured</h2>
+          </div>
+          <a href="/products?gender=Boys" class="btn btn-ghost btn-sm">View All</a>
+        </div>
+        <div class="product-grid" id="grid-Boys"></div>
+      </div>
+
+      <!-- How to Order Banner -->
+      <div class="order-banner">
+        <div class="order-banner-left">
+          <div class="order-banner-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          </div>
+          <div class="order-banner-text">
+            <h4>Simple, Secure Ordering</h4>
+            <p>Seamless checkout — UPI or Cash on Delivery accepted</p>
+          </div>
+        </div>
+        <div class="order-steps">
+          <div class="order-step"><span class="order-step-num">1</span> Browse</div>
+          <div class="order-step-arrow"></div>
+          <div class="order-step"><span class="order-step-num">2</span> Add to Cart</div>
+          <div class="order-step-arrow"></div>
+          <div class="order-step"><span class="order-step-num">3</span> Checkout</div>
+          <div class="order-step-arrow"></div>
+          <div class="order-step"><span class="order-step-num">4</span> Pay & Delivered</div>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- HELP & RETURN POLICY -->
+  <section class="help-section">
+    <div class="container">
+      <div class="help-header">
+        <h2 class="help-title">Need Help? We're Here for You</h2>
+        <a href="mailto:eclovical@gmail.com" class="help-email-link">
+          <svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z" fill="none" stroke="none"/><path d="M22 6c0-1.1-.9-2-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6z"/><polyline points="22,6 12,13 2,6"/></svg>
+          eclovical@gmail.com
+        </a>
+        <p class="help-email-sub">For returns, refunds and order queries</p>
+      </div>
+
+      <div class="policy-card">
+        <div class="policy-card-header">
+          <svg viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/></svg>
+          <h3>Return Policy</h3>
+        </div>
+
+        <div class="policy-block">
+          <div class="policy-row">
+            <span class="policy-icon accept">✓</span>
+            <span class="policy-text">Returns accepted within <strong>24 hours</strong> of delivery only</span>
+          </div>
+          <div class="policy-row">
+            <span class="policy-icon accept">✓</span>
+            <span class="policy-text">Return request must be sent via email to <a href="mailto:eclovical@gmail.com">eclovical@gmail.com</a></span>
+          </div>
+          <div class="policy-row">
+            <span class="policy-icon accept">✓</span>
+            <span class="policy-text">
+              Valid return reasons:
+              <ul class="policy-list">
+                <li>Wrong clothing item received</li>
+                <li>Wrong color delivered</li>
+                <li>Damaged/defective piece</li>
+                <li>Wrong size delivered</li>
+              </ul>
+            </span>
+          </div>
+        </div>
+
+        <div class="policy-block">
+          <div class="policy-row">
+            <span class="policy-icon reject">✕</span>
+            <span class="policy-text">
+              Returns NOT accepted for:
+              <ul class="policy-list">
+                <li>Change of mind</li>
+                <li>Wrong size ordered by customer</li>
+                <li>Used or washed items</li>
+                <li>Missing tags or packaging</li>
+              </ul>
+            </span>
+          </div>
+        </div>
+
+        <div class="policy-block">
+          <div class="policy-row">
+            <span class="policy-icon warn">!</span>
+            <span class="policy-text">Return requests outside 24 hours will be automatically rejected</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- FOOTER -->
+  <footer>
+    <div class="footer-inner">
+      <div>
+        <div class="footer-brand">clovical</div>
+        <p class="footer-tagline">Curated fashion from local boutiques across India</p>
+        <div class="footer-links">
+          <a href="/products?gender=Girls" class="girls-nav-link">Girls</a>
+          <a href="/products?gender=Boys">Boys</a>
+          <a href="/cart">Cart</a>
+          <a href="/my-orders">My Orders</a>
+          <a href="/wishlist">Wishlist</a>
+        </div>
+        <a href="mailto:eclovical@gmail.com" class="footer-email-link" style="margin-top:12px;font-size:0.82rem;color:#6B6B6B">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 6c0-1.1-.9-2-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6z"/><polyline points="22,6 12,13 2,6"/></svg>
+          eclovical@gmail.com
+        </a>
+      </div>
+    </div>
+    <div class="footer-links" style="margin-top:16px">
+      <a href="/privacy-policy">Privacy Policy</a>
+      <a href="/terms-and-conditions">Terms &amp; Conditions</a>
+      <a href="/cookie-policy">Cookie Policy</a>
+    </div>
+    <p class="footer-copy">© 2026 clovical. Made by Yashwanth.B.</p>
+  </footer>
+
+  <div id="toast-container"></div>
+  <script src="/static/js/shared.js?v=1792016668"></script>
+  <script>
+    let currentGender = 'Girls';
+    let selectedCat = { Girls: null, Boys: null };
+    let girlsEnabled = true; // default; overridden after public-settings fetch
+
+    async function fetchPublicSettings() {
+      // Check sessionStorage first (valid for browser session)
+      const cached = sessionStorage.getItem('clovical_public_settings');
+      if (cached) {
+        try { return JSON.parse(cached); } catch(e) {}
+      }
+      try {
+        const res = await fetch('/api/admin/public-settings');
+        const data = await res.json();
+        sessionStorage.setItem('clovical_public_settings', JSON.stringify(data));
+        return data;
+      } catch(e) {
+        return { girls_section_enabled: 'false', delivery_fee: '0' };
+      }
+    }
+
+    function applyGirlsVisibility(enabled) {
+      girlsEnabled = enabled;
+      // Hide/show all Girls nav links
+      document.querySelectorAll('.girls-nav-link').forEach(el => {
+        el.style.display = enabled ? '' : 'none';
+      });
+      // Hero "Shop Girls" button
+      const heroGirls = document.getElementById('hero-btn-girls');
+      if (heroGirls) heroGirls.style.display = enabled ? '' : 'none';
+      // Gender toggle tab
+      const btnGirls = document.getElementById('btn-Girls');
+      if (btnGirls) btnGirls.style.display = enabled ? '' : 'none';
+      // Gender toggle pill wrap — with only one gender currently active
+      // there's nothing to toggle between, so hide the whole pill instead
+      // of forcing an extra tap. Re-adapts automatically once Girls is
+      // switched back on (girls_section_enabled becomes true again).
+      const toggleWrap = document.getElementById('gender-toggle-wrap');
+      if (toggleWrap) toggleWrap.style.display = enabled ? '' : 'none';
+      // Girls panel
+      const panelGirls = document.getElementById('panel-Girls');
+      if (!enabled && panelGirls) {
+        panelGirls.classList.remove('active');
+        // Activate Boys panel
+        document.getElementById('btn-Boys')?.classList.add('active');
+        document.getElementById('panel-Boys')?.classList.add('active');
+        currentGender = 'Boys';
+      }
+    }
+
+    async function init() {
+      // Fetch settings first so UI is correct before rendering
+      const settings = await fetchPublicSettings();
+      const enabled = settings.girls_section_enabled === 'true';
+      applyGirlsVisibility(enabled);
+
+      await Promise.all([loadCategories('Girls'), loadCategories('Boys')]);
+      loadProducts('Girls');
+      loadProducts('Boys');
+    }
+
+    async function loadCategories(gender) {
+      try {
+        const cats = await apiFetch(`/api/categories/?gender=${gender}`);
+        const wrap = document.getElementById(`cats-${gender}`);
+        cats.forEach(cat => {
+          const pill = document.createElement('div');
+          pill.className = 'cat-pill';
+          pill.textContent = cat.name;
+          pill.onclick = () => filterCat(gender, cat.name, pill);
+          wrap.appendChild(pill);
+        });
+      } catch(e) {}
+    }
+
+    async function loadProducts(gender, category = null) {
+      const grid = document.getElementById(`grid-${gender}`);
+      skeletonCards(grid, 4);
+      try {
+        let url = `/api/products/?gender=${gender}&sort=latest`;
+        if (category) url += `&category=${encodeURIComponent(category)}`;
+        const products = await apiFetch(url);
+        const titleEl = document.getElementById(`${gender.toLowerCase()}-title`);
+        if (titleEl) titleEl.textContent = category || 'Featured';
+        if (!products.length) {
+          grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;padding:48px 0"><svg class="empty-state-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><h3>No products yet</h3><p>Check back soon for new arrivals</p></div>`;
+          return;
+        }
+        // Show the full in-stock catalog for this gender, featured items
+        // first (the API already orders featured desc, then created_at
+        // desc for the default/"latest" sort) — no artificial cap.
+        grid.innerHTML = products.map(p => renderProductCard(p)).join('');
+      } catch(e) {
+        grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1"><p>Failed to load products</p></div>`;
+      }
+    }
+
+    function filterCat(gender, catName, el) {
+      document.querySelectorAll(`#cats-${gender} .cat-pill`).forEach(c => c.classList.remove('active'));
+      el.classList.add('active');
+      selectedCat[gender] = catName;
+      loadProducts(gender, catName);
+    }
+
+    function switchGender(gender) {
+      currentGender = gender;
+      document.getElementById('btn-Girls').classList.toggle('active', gender === 'Girls');
+      document.getElementById('btn-Boys').classList.toggle('active', gender === 'Boys');
+      document.getElementById('panel-Girls').classList.toggle('active', gender === 'Girls');
+      document.getElementById('panel-Boys').classList.toggle('active', gender === 'Boys');
+    }
+
+    const urlGender = new URLSearchParams(location.search).get('gender');
+    if (urlGender === 'Boys') switchGender('Boys');
+
+    init();
+  </script>
+</body>
+</html>

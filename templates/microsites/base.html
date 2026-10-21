@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{% block title %}{{ meta_title or "Shop" }}{% endblock %}</title>
+  <meta name="description" content="{% block description %}{{ meta_description or '' }}{% endblock %}">
+  {% if meta_keywords %}<meta name="keywords" content="{{ meta_keywords }}">{% endif %}
+
+  <!-- Open Graph: per-microsite site name/title so Google shows the shop's
+       own brand name in search results instead of the generic root domain. -->
+  <meta property="og:site_name" content="{{ microsite.brand_name }}">
+  <meta property="og:title" content="{{ meta_title or microsite.brand_name }}">
+  <meta property="og:description" content="{{ meta_description or '' }}">
+  <meta property="og:type" content="website">
+  {% if microsite.logo_url %}<meta property="og:image" content="{{ microsite.logo_url }}">{% endif %}
+
+  <!-- Canonical URL: this specific microsite's live subdomain. -->
+  <link rel="canonical" href="{{ canonical_url }}">
+
+  <!-- Structured data: Organization + one ClothingStore per location,
+       built in main.py (build_structured_data) so values are JSON-escaped. -->
+  {% for block in ld_json_blocks %}<script type="application/ld+json">{{ block | safe }}</script>
+  {% endfor %}
+
+  {% if microsite.logo_url %}
+    <!-- Per-microsite favicon: each shop's own logo, scaled by the browser. -->
+    <link rel="icon" href="{{ microsite.logo_url }}">
+    <link rel="apple-touch-icon" href="{{ microsite.logo_url }}">
+  {% else %}
+    <!-- No logo set for this shop yet: generic clovical-branded fallback icon. -->
+    <link rel="icon" type="image/svg+xml" href="/static/microsites/favicon-default.svg">
+    <link rel="apple-touch-icon" href="/static/microsites/favicon-default.svg">
+  {% endif %}
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700&family=Work+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/microsites/style.css?v={{ ASSET_V }}">
+</head>
+<body class="shop-page">
+  {% block body %}{% endblock %}
+</body>
+</html>

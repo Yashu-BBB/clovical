@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <link rel="icon" type="image/png" sizes="512x512" href="/static/images/android-chrome-512x512.png">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Microsite Locations — clovical Admin</title>
+  <link rel="stylesheet" href="/static/css/shared.css?v={{ ASSET_V }}">
+  <link rel="stylesheet" href="/static/css/admin.css?v={{ ASSET_V }}">
+  <style>
+    .ms-meta { font-size:0.82rem; color:var(--muted); margin-bottom:16px; display:flex; flex-wrap:wrap; gap:6px 16px; align-items:center; }
+    .ms-meta a { word-break:break-all; }
+    .loc-sub { font-size:0.78rem; color:var(--muted); }
+    .form-hint { font-size:0.8rem; color:var(--muted); margin-top:4px; }
+    .form-section-title { font-size:0.82rem; font-weight:700; text-transform:uppercase; letter-spacing:.5px; color:var(--muted); margin:18px 0 4px; }
+
+    @media (max-width: 760px) {
+      .table-card td[data-label="Location"] { justify-content: flex-start; }
+      .table-card td.td-actions .btn { min-width: 0; flex: 1 1 100%; }
+    }
+  </style>
+</head>
+<body>
+<div class="admin-layout">
+  {% set active = 'microsites' %}
+  {% include 'admin/_sidebar.html' %}
+
+  <div class="admin-main">
+    <div class="admin-topbar">
+      <div style="display:flex;align-items:center;gap:12px;min-width:0">
+        <button class="sidebar-toggle" onclick="document.getElementById('sidebar').classList.toggle('open')">☰</button>
+        <span class="admin-topbar-title" id="page-title">Locations</span>
+      </div>
+      <button class="btn btn-primary btn-sm" onclick="openModal()">+ Add Location</button>
+    </div>
+
+    <div class="admin-content">
+      <div class="ms-meta">
+        <a href="/admin/microsites">← All microsites</a>
+        <span id="live-link"></span>
+      </div>
+
+      <div class="table-wrap table-card-wrap">
+        <table class="table-card">
+          <thead>
+            <tr><th>Location</th><th>Shopkeeper</th><th>Address</th><th>Contact</th><th>Trust signals</th><th>Actions</th></tr>
+          </thead>
+          <tbody id="loc-body">
+            <tr><td colspan="6" style="text-align:center;padding:32px;color:var(--muted)">Loading...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Add / Edit Location Modal -->
+<div class="modal-overlay" id="loc-modal">
+  <div class="modal" style="max-width:600px">
+    <div class="modal-header">
+      <h3 class="modal-title" id="modal-title">Add Location</h3>
+      <button class="modal-close" onclick="closeModal()">×</button>
+    </div>
+    <div id="modal-alert"></div>
+
+    <div class="form-row">
+      <div class="form-group">
+        <label class="form-label">Location name *</label>
+        <input class="form-control" id="loc-name" maxlength="200" placeholder="e.g. MG Road">
+      </div>
+      <div class="form-group">
+        <label class="form-label">Shopkeeper ID *</label>
+        <input class="form-control" id="loc-shopkeeper" inputmode="numeric" maxlength="10" placeholder="e.g. 7">
+      </div>
+    </div>
+    <div class="form-hint" style="margin-top:-8px;margin-bottom:12px">The ID from Admin → Shopkeepers. This location's in-stock products appear on the shop page.</div>
+
+    <div class="form-group">
+      <label class="form-label">Address</label>
+      <textarea class="form-control" id="loc-address" rows="2" maxlength="500" style="min-height:64px"></textarea>
+    </div>
+
+    <div class="form-row">
+      <div class="form-group">
+        <label class="form-label">Contact info <span style="color:var(--muted);font-weight:400;font-size:0.82rem">— optional</span></label>
+        <input class="form-control" id="loc-contact" maxlength="200">
+      </div>
+      <div class="form-group">
+        <label class="form-label">Google Maps URL <span style="color:var(--muted);font-weight:400;font-size:0.82rem">— optional</span></label>
+        <input class="form-control" id="loc-maps" maxlength="1000" placeholder="https://maps.google.com/...">
+      </div>
+    </div>
+
+    <div class="form-section-title">Trust signals (optional)</div>
+    <div class="form-hint" style="margin-bottom:12px">Shown as a small "Google Business"-style strip on this location's card. Leave blank to show nothing.</div>
+
+    <div class="form-row">
+      <div class="form-group">
+        <label class="form-label">Rating (0–5)</label>
+        <input class="form-control" id="loc-rating" type="number" step="0.1" min="0" max="5" placeholder="e.g. 4.4">
+      </div>
+      <div class="form-group">
+        <label class="form-label">Review count</label>
+        <input class="form-control" id="loc-review-count" type="number" step="1" min="0" placeholder="e.g. 128">
+      </div>
+    </div>
+
+    <div class="form-group">
+      <label class="form-label">Review quote <span style="color:var(--muted);font-weight:400;font-size:0.82rem">— short</span></label>
+      <input class="form-control" id="loc-review-quote" maxlength="140" placeholder="e.g. Great fit, super quick service!">
+    </div>
+
+    <div class="form-group">
+      <label class="form-label">Hours summary <span style="color:var(--muted);font-weight:400;font-size:0.82rem">— short</span></label>
+      <input class="form-control" id="loc-hours" maxlength="60" placeholder="e.g. Open until 9 PM">
+    </div>
+
+    <div style="display:flex;gap:12px;margin-top:8px">
+      <button class="btn btn-primary btn-lg" style="flex:1" id="submit-btn" onclick="saveLocation()">Save</button>
+      <button class="btn btn-outline" onclick="closeModal()">Cancel</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast-container"></div>
+<script src="/static/js/shared.js?v={{ ASSET_V }}"></script>
+<script>
+const MICROSITE_ID = {{ microsite_id | tojson }};
+let editingId = null;
+let microsite = null;
+let allLocations = [];
+
+async function loadAll() {
+  const body = document.getElementById('loc-body');
+  try {
+    const data = await apiFetch(`/api/admin/microsites/${encodeURIComponent(MICROSITE_ID)}`);
+    microsite = data.microsite;
+    allLocations = data.locations || [];
+    document.getElementById('page-title').textContent = microsite.brand_name;
+    document.title = `${microsite.brand_name} — Locations — clovical Admin`;
+    const host = `${microsite.subdomain}.${data.base_domain}`;
+    document.getElementById('live-link').innerHTML =
+      `Live at <a href="https://${escapeHtml(host)}" target="_blank" rel="noopener">${escapeHtml(host)}</a>`;
+    renderTable();
+  } catch (e) {
+    body.innerHTML = `<tr><td colspan="6" style="text-align:center;padding:32px;color:var(--muted)">${escapeHtml(e.message || 'Failed to load locations')}</td></tr>`;
+  }
+}
+
+function trustSignals(l) {
+  const parts = [];
+  if (l.rating !== null && l.rating !== undefined && l.rating !== '') {
+    const count = (l.review_count !== null && l.review_count !== undefined) ? ` (${Number(l.review_count)})` : '';
+    parts.push(`★ ${escapeHtml(l.rating)}${count}`);
+  }
+  if (l.hours_summary) parts.push(escapeHtml(l.hours_summary));
+  if (l.review_quote) parts.push(`“${escapeHtml(l.review_quote)}”`);
+  return parts.length ? parts.join('<br>') : '<span style="color:var(--muted)">—</span>';
+}
+
+function renderTable() {
+  const body = document.getElementById('loc-body');
+  if (!allLocations.length) {
+    body.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:32px;color:var(--muted)">No locations yet. Add the first one — its shopkeeper\'s products will then appear on the shop page.</td></tr>';
+    return;
+  }
+  body.innerHTML = allLocations.map(l => `
+    <tr>
+      <td data-label="Location"><strong>${escapeHtml(l.location_name)}</strong></td>
+      <td data-label="Shopkeeper">
+        <div>
+          <div>${escapeHtml(l.shopkeeper_shop_name || 'Unknown shopkeeper')}</div>
+          <div class="loc-sub">ID ${escapeHtml(l.shopkeeper_id)}</div>
+        </div>
+      </td>
+      <td data-label="Address">${escapeHtml(l.address_text || '—')}</td>
+      <td data-label="Contact">${escapeHtml(l.contact_info || '—')}</td>
+      <td data-label="Trust signals">${trustSignals(l)}</td>
+      <td class="td-actions" data-label="Actions">
+        <button class="btn btn-outline btn-sm" data-action="edit" data-id="${escapeHtml(l.id)}">Edit</button>
+        <button class="btn btn-danger btn-sm" data-action="delete" data-id="${escapeHtml(l.id)}">Delete</button>
+      </td>
+    </tr>
+  `).join('');
+}
+
+document.getElementById('loc-body').addEventListener('click', (ev) => {
+  const btn = ev.target.closest('button[data-action]');
+  if (!btn) return;
+  const l = allLocations.find(x => x.id === btn.dataset.id);
+  if (!l) return;
+  if (btn.dataset.action === 'edit') openEdit(l);
+  if (btn.dataset.action === 'delete') deleteLocation(l);
+});
+
+function fillForm(l) {
+  const v = (x) => (x === null || x === undefined) ? '' : x;
+  document.getElementById('loc-name').value = l ? v(l.location_name) : '';
+  document.getElementById('loc-shopkeeper').value = l ? v(l.shopkeeper_id) : '';
+  document.getElementById('loc-address').value = l ? v(l.address_text) : '';
+  document.getElementById('loc-contact').value = l ? v(l.contact_info) : '';
+  document.getElementById('loc-maps').value = l ? v(l.maps_url) : '';
+  document.getElementById('loc-rating').value = l ? v(l.rating) : '';
+  document.getElementById('loc-review-count').value = l ? v(l.review_count) : '';
+  document.getElementById('loc-review-quote').value = l ? v(l.review_quote) : '';
+  document.getElementById('loc-hours').value = l ? v(l.hours_summary) : '';
+  document.getElementById('modal-alert').innerHTML = '';
+}
+
+function openModal() {
+  editingId = null;
+  document.getElementById('modal-title').textContent = 'Add Location';
+  fillForm(null);
+  document.getElementById('loc-modal').classList.add('open');
+}
+
+function openEdit(l) {
+  editingId = l.id;
+  document.getElementById('modal-title').textContent = 'Edit Location';
+  fillForm(l);
+  document.getElementById('loc-modal').classList.add('open');
+}
+
+function closeModal() { document.getElementById('loc-modal').classList.remove('open'); }
+
+function showModalError(msg) {
+  document.getElementById('modal-alert').innerHTML = `<div class="alert alert-danger">${escapeHtml(msg)}</div>`;
+}
+
+async function saveLocation() {
+  const btn = document.getElementById('submit-btn');
+  const text = (id) => document.getElementById(id).value.trim() || null;
+  const ratingRaw = document.getElementById('loc-rating').value.trim();
+  const countRaw = document.getElementById('loc-review-count').value.trim();
+  const skRaw = document.getElementById('loc-shopkeeper').value.trim();
+
+  if (!document.getElementById('loc-name').value.trim() || !skRaw) {
+    return showModalError('Location name and shopkeeper ID are required');
+  }
+  if (!/^\d+$/.test(skRaw) || Number(skRaw) < 1) {
+    return showModalError('Shopkeeper ID must be a whole number (see Admin → Shopkeepers)');
+  }
+  const data = {
+    location_name: document.getElementById('loc-name').value.trim(),
+    shopkeeper_id: Number(skRaw),
+    address_text: text('loc-address'),
+    contact_info: text('loc-contact'),
+    maps_url: text('loc-maps'),
+    rating: ratingRaw === '' ? null : Number(ratingRaw),
+    review_count: countRaw === '' ? null : Math.trunc(Number(countRaw)),
+    review_quote: text('loc-review-quote'),
+    hours_summary: text('loc-hours'),
+  };
+  if (data.rating !== null && (Number.isNaN(data.rating) || data.rating < 0 || data.rating > 5)) {
+    return showModalError('Rating must be a number between 0 and 5');
+  }
+  if (data.review_count !== null && (Number.isNaN(data.review_count) || data.review_count < 0)) {
+    return showModalError('Review count must be 0 or more');
+  }
+
+  btn.disabled = true; btn.textContent = 'Saving...';
+  try {
+    const url = editingId
+      ? `/api/admin/microsites/locations/${encodeURIComponent(editingId)}`
+      : `/api/admin/microsites/${encodeURIComponent(MICROSITE_ID)}/locations`;
+    await apiFetch(url, { method: editingId ? 'PUT' : 'POST', body: JSON.stringify(data) });
+    showToast(editingId ? 'Location updated! ✅' : 'Location added! ✅');
+    closeModal();
+    loadAll();
+  } catch (e) {
+    showModalError(e.message || 'Failed to save location');
+  }
+  btn.disabled = false; btn.textContent = 'Save';
+}
+
+async function deleteLocation(l) {
+  if (!confirm(`Delete location "${l.location_name}"? This cannot be undone.`)) return;
+  try {
+    await apiFetch(`/api/admin/microsites/locations/${encodeURIComponent(l.id)}`, { method: 'DELETE' });
+    showToast('Location deleted', 'warning');
+    loadAll();
+  } catch (e) {
+    showToast(e.message || 'Failed to delete location', 'error');
+  }
+}
+
+async function logout() {
+  await apiFetch('/api/auth/logout', { method: 'POST' });
+  window.location = '/admin/login';
+}
+
+loadAll();
+</script>
+</body>
+</html>

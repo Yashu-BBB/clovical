@@ -1,0 +1,277 @@
+{% extends "microsites/base.html" %}
+
+{% block body %}
+<div class="vtg">
+
+  <header class="vtg-header">
+    <div class="vtg-header-inner">
+      <a href="#" class="vtg-logo" onclick="return false;">
+        {% if microsite.logo_url %}
+          <img src="{{ microsite.logo_url }}" alt="{{ microsite.brand_name }} logo" class="vtg-logo-img">
+        {% else %}
+          <span>{{ microsite.brand_name }}</span>
+        {% endif %}
+      </a>
+
+      <nav class="vtg-nav" aria-label="Categories">
+        <a href="#vtg-deals">Sale</a>
+        {% for cat in categories[:4] %}
+          <a href="#vtg-deals" class="vtg-nav-cat" data-vtg-nav-category="{{ cat.name }}">{{ cat.name }}</a>
+        {% endfor %}
+      </nav>
+
+      <div class="vtg-header-actions">
+        <button type="button" class="vtg-icon-btn" id="vtg-search-toggle" aria-expanded="false" aria-controls="vtg-search-bar" aria-label="Search products">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="1.8"/><path d="m20 20-3.5-3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="vtg-search-bar" id="vtg-search-bar" hidden>
+      <input type="text" id="vtg-search-input" placeholder="Search {{ microsite.brand_name }} products…" aria-label="Search products">
+    </div>
+  </header>
+
+  <section class="vtg-hero">
+    <div class="vtg-hero-inner">
+      <p class="vtg-eyebrow">Limited-time offer</p>
+
+      {% if has_active_discount %}
+        <h1 class="vtg-headline">Gear up.<br>Save big.</h1>
+        <p class="vtg-hero-sub">Sale ends in</p>
+        <div class="vtg-countdown" id="vtg-countdown" aria-live="off">
+          <div class="vtg-countdown-unit"><span class="vtg-countdown-num" id="vtg-cd-h">00</span><span class="vtg-countdown-label">hrs</span></div>
+          <span class="vtg-countdown-sep">:</span>
+          <div class="vtg-countdown-unit"><span class="vtg-countdown-num" id="vtg-cd-m">00</span><span class="vtg-countdown-label">min</span></div>
+          <span class="vtg-countdown-sep">:</span>
+          <div class="vtg-countdown-unit"><span class="vtg-countdown-num" id="vtg-cd-s">00</span><span class="vtg-countdown-label">sec</span></div>
+        </div>
+      {% else %}
+        <h1 class="vtg-headline">Shop {{ microsite.brand_name }}</h1>
+        <p class="vtg-hero-sub">{{ microsite.meta_description or "Discover the latest arrivals, all in one place." }}</p>
+      {% endif %}
+
+      <a href="#vtg-deals" class="vtg-cta">Shop now</a>
+    </div>
+  </section>
+
+  {% if categories %}
+  <section class="vtg-categories" aria-label="Shop by category">
+    <div class="vtg-categories-grid">
+      {% for cat in categories[:8] %}
+      <button type="button" class="vtg-category-tile" data-vtg-filter-category="{{ cat.name }}">
+        {% if cat.max_discount %}<span class="vtg-cat-discount">Up to {{ cat.max_discount }}%</span>{% endif %}
+        <span class="vtg-cat-name">{{ cat.name }}</span>
+      </button>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+
+  <section class="vtg-products" id="vtg-deals">
+    <div class="vtg-products-head">
+      <p class="vtg-eyebrow vtg-eyebrow-dark">Top deals</p>
+      <h2>Shop {{ microsite.brand_name }}</h2>
+    </div>
+
+    {% if genders %}
+    <div class="vtg-gender-filter" role="group" aria-label="Filter by">
+      <button type="button" class="vtg-filter-btn is-active" data-vtg-gender-filter="all">All</button>
+      {% for g in genders %}
+      <button type="button" class="vtg-filter-btn" data-vtg-gender-filter="{{ g }}">{{ g }}</button>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    <p class="vtg-empty-filter-msg" id="vtg-empty-filter-msg" hidden>No products match this filter.</p>
+
+    {% if products|length == 0 %}
+      <div class="vtg-empty-state">
+        <svg class="vtg-empty-icon" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <path d="M24 16a8 8 0 0 1 16 0" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          <path d="M18 22h28l6 30a4 4 0 0 1-4 4.7H16a4 4 0 0 1-4-4.7l6-30Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+        </svg>
+        <p class="vtg-empty-title">New arrivals are on their way</p>
+        <p class="vtg-empty-copy">{{ microsite.brand_name }} is restocking the rack — check back soon.</p>
+      </div>
+    {% else %}
+    <div class="vtg-product-grid" id="vtg-product-grid">
+      {% for p in products %}
+      <a class="vtg-product-card"
+         href="{{ p.product_url }}"
+         target="_blank" rel="noopener"
+         data-vtg-category="{{ p.category or '' }}"
+         data-vtg-gender="{{ p.gender or '' }}"
+         data-vtg-name="{{ (p.name or '')|lower }}">
+        <div class="vtg-product-image-wrap">
+          {% if p.discount_pct %}<span class="vtg-badge">{{ p.discount_pct }}% off</span>{% endif %}
+          {% if p.image_url %}
+            <img src="{{ p.image_url }}" alt="{{ p.name }}" loading="lazy">
+          {% else %}
+            <div class="vtg-product-placeholder" aria-hidden="true">
+              <svg viewBox="0 0 64 64" fill="none"><path d="M24 16a8 8 0 0 1 16 0" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M18 22h28l6 30a4 4 0 0 1-4 4.7H16a4 4 0 0 1-4-4.7l6-30Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+            </div>
+          {% endif %}
+        </div>
+        <div class="vtg-product-info">
+          <p class="vtg-product-name">{{ p.name }}</p>
+          <p class="vtg-product-price">
+            {% if p.price_display %}<span class="vtg-price-now">{{ p.price_display }}</span>{% endif %}
+            {% if p.mrp_display %}<span class="vtg-price-mrp">{{ p.mrp_display }}</span>{% endif %}
+          </p>
+        </div>
+      </a>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </section>
+
+  {% if locations|length > 0 %}
+  <section class="vtg-locations" id="vtg-locations">
+    <div class="vtg-products-head">
+      <p class="vtg-eyebrow vtg-eyebrow-dark">Find us</p>
+      <h2>Our Locations</h2>
+    </div>
+    <div class="vtg-location-cards">
+      {% for loc in locations %}
+      <div class="vtg-location-card" id="loc-{{ loc.id }}">
+        <h3>{{ loc.location_name }}</h3>
+        {% if loc.rating or loc.review_count %}
+          <p class="vtg-trust-strip">
+            {% if loc.rating %}<span class="vtg-trust-stars" aria-hidden="true">★</span><span class="vtg-trust-rating">{{ "%.1f"|format(loc.rating) }}</span>{% endif %}{% if loc.review_count %} <span class="vtg-trust-count">({{ loc.review_count }} review{{ "s" if loc.review_count != 1 else "" }})</span>{% endif %}
+          </p>
+        {% endif %}
+        {% if loc.review_quote %}<p class="vtg-review-quote">&ldquo;{{ loc.review_quote }}&rdquo;</p>{% endif %}
+        {% if loc.address_text %}<p class="vtg-location-line">{{ loc.address_text }}</p>{% endif %}
+        {% if loc.contact_info %}<p class="vtg-location-line">{{ loc.contact_info }}</p>{% endif %}
+        {% if loc.hours_summary %}<p class="vtg-hours-line">{{ loc.hours_summary }}</p>{% endif %}
+        {% if loc.maps_url %}
+          <a class="vtg-location-link" href="{{ loc.maps_url }}" target="_blank" rel="noopener">View on Maps</a>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+
+  {% if microsite.instagram_url %}
+  <section class="vtg-social">
+    <a class="vtg-instagram-link" href="{{ microsite.instagram_url }}" target="_blank" rel="noopener">
+      <svg class="vtg-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="5" stroke="currentColor" stroke-width="1.6"/><circle cx="12" cy="12" r="4" stroke="currentColor" stroke-width="1.6"/><circle cx="17.2" cy="6.8" r="1.1" fill="currentColor"/></svg>
+      Follow us on Instagram
+    </a>
+  </section>
+  {% endif %}
+
+  <footer class="vtg-footer">
+    <div class="vtg-footer-inner">
+      <a class="vtg-powered-badge" href="{{ clovical_base_url }}" target="_blank" rel="noopener">
+        Powered by <strong>clovical</strong>
+      </a>
+      <p class="vtg-legal-links">
+        <a href="{{ clovical_base_url }}/privacy-policy" target="_blank" rel="noopener">Privacy Policy</a>
+        <span aria-hidden="true">·</span>
+        <a href="{{ clovical_base_url }}/terms-and-conditions" target="_blank" rel="noopener">Terms &amp; Conditions</a>
+        <span aria-hidden="true">·</span>
+        <a href="{{ clovical_base_url }}/cookie-policy" target="_blank" rel="noopener">Cookie Policy</a>
+      </p>
+      <p class="vtg-credit">Created by Yashwanth B</p>
+    </div>
+  </footer>
+</div>
+
+<script>
+(function () {
+  // ---- Search toggle ----
+  var searchToggle = document.getElementById('vtg-search-toggle');
+  var searchBar = document.getElementById('vtg-search-bar');
+  var searchInput = document.getElementById('vtg-search-input');
+  if (searchToggle && searchBar) {
+    searchToggle.addEventListener('click', function () {
+      var isHidden = searchBar.hasAttribute('hidden');
+      if (isHidden) {
+        searchBar.removeAttribute('hidden');
+        searchToggle.setAttribute('aria-expanded', 'true');
+        searchInput.focus();
+      } else {
+        searchBar.setAttribute('hidden', '');
+        searchToggle.setAttribute('aria-expanded', 'false');
+      }
+    });
+  }
+
+  // ---- Countdown to local midnight ("sale ends tonight") ----
+  var cdH = document.getElementById('vtg-cd-h');
+  var cdM = document.getElementById('vtg-cd-m');
+  var cdS = document.getElementById('vtg-cd-s');
+  if (cdH && cdM && cdS) {
+    function pad(n) { return String(n).padStart(2, '0'); }
+    function tick() {
+      var now = new Date();
+      var midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0);
+      var diff = Math.max(0, midnight - now);
+      var h = Math.floor(diff / 3600000);
+      var m = Math.floor((diff % 3600000) / 60000);
+      var s = Math.floor((diff % 60000) / 1000);
+      cdH.textContent = pad(h);
+      cdM.textContent = pad(m);
+      cdS.textContent = pad(s);
+    }
+    tick();
+    setInterval(tick, 1000);
+  }
+
+  // ---- Combined filter: gender buttons + category tiles + search ----
+  var cards = Array.prototype.slice.call(document.querySelectorAll('.vtg-product-card'));
+  var genderBtns = Array.prototype.slice.call(document.querySelectorAll('[data-vtg-gender-filter]'));
+  var categoryTiles = Array.prototype.slice.call(document.querySelectorAll('[data-vtg-filter-category]'));
+  var emptyMsg = document.getElementById('vtg-empty-filter-msg');
+  var state = { gender: 'all', category: null, search: '' };
+
+  function applyFilter() {
+    var visibleCount = 0;
+    cards.forEach(function (card) {
+      var matchesGender = state.gender === 'all' || card.getAttribute('data-vtg-gender') === state.gender;
+      var matchesCategory = !state.category || card.getAttribute('data-vtg-category') === state.category;
+      var matchesSearch = !state.search || card.getAttribute('data-vtg-name').indexOf(state.search) !== -1;
+      var visible = matchesGender && matchesCategory && matchesSearch;
+      card.style.display = visible ? '' : 'none';
+      if (visible) visibleCount++;
+    });
+    if (emptyMsg) emptyMsg.hidden = visibleCount !== 0;
+  }
+
+  genderBtns.forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      genderBtns.forEach(function (b) { b.classList.remove('is-active'); });
+      btn.classList.add('is-active');
+      state.gender = btn.getAttribute('data-vtg-gender-filter');
+      applyFilter();
+    });
+  });
+
+  categoryTiles.forEach(function (tile) {
+    tile.addEventListener('click', function () {
+      var value = tile.getAttribute('data-vtg-filter-category');
+      var alreadyActive = tile.classList.contains('is-active');
+      categoryTiles.forEach(function (t) { t.classList.remove('is-active'); });
+      if (alreadyActive) {
+        state.category = null;
+      } else {
+        tile.classList.add('is-active');
+        state.category = value;
+      }
+      document.getElementById('vtg-deals').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      applyFilter();
+    });
+  });
+
+  if (searchInput) {
+    searchInput.addEventListener('input', function () {
+      state.search = searchInput.value.trim().toLowerCase();
+      applyFilter();
+    });
+  }
+})();
+</script>
+{% endblock %}

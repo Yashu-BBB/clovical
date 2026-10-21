@@ -1,0 +1,134 @@
+{% extends "microsites/base.html" %}
+
+{% block body %}
+<header class="hero">
+  <div class="hero-inner">
+    <div class="brand-badge">
+      {% if microsite.logo_url %}
+        <img src="{{ microsite.logo_url }}" alt="{{ microsite.brand_name }} logo" class="brand-logo">
+      {% else %}
+        <span class="brand-monogram">{{ microsite.brand_name[0] | upper }}</span>
+      {% endif %}
+    </div>
+    <p class="eyebrow">Official Online Showcase</p>
+    <h1 class="brand-name">{{ microsite.brand_name }}</h1>
+  </div>
+  <div class="seam" aria-hidden="true"></div>
+</header>
+
+<main>
+  {% if locations|length > 0 %}
+  <section class="locations">
+    <p class="eyebrow eyebrow-dark">Find Us</p>
+    <h2>Our Locations</h2>
+
+    <div class="location-pills">
+      {% for loc in locations %}
+        <a href="#loc-{{ loc.id }}" class="pill">
+          <span class="pill-dot" aria-hidden="true"></span>{{ loc.location_name }}
+        </a>
+      {% endfor %}
+    </div>
+
+    <div class="location-cards">
+      {% for loc in locations %}
+      <div class="location-card" id="loc-{{ loc.id }}">
+        <h3>{{ loc.location_name }}</h3>
+        {% if loc.rating or loc.review_count %}
+          <p class="trust-strip">
+            {% if loc.rating %}<span class="trust-stars" aria-hidden="true">★</span> {{ "%.1f"|format(loc.rating) }}{% endif %}{% if loc.rating and loc.review_count %} &middot; {% endif %}{% if loc.review_count %}{{ loc.review_count }} review{{ "s" if loc.review_count != 1 else "" }}{% endif %}
+          </p>
+        {% endif %}
+        {% if loc.review_quote %}
+          <p class="review-quote">&ldquo;{{ loc.review_quote }}&rdquo;</p>
+        {% endif %}
+        {% if loc.address_text %}
+          <p class="address">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 21s-7-6.1-7-11.5A7 7 0 0 1 19 9.5C19 14.9 12 21 12 21Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><circle cx="12" cy="9.5" r="2.4" stroke="currentColor" stroke-width="1.6"/></svg>
+            <span>{{ loc.address_text }}</span>
+          </p>
+        {% endif %}
+        {% if loc.contact_info %}
+          <p class="contact">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 5c0-.6.4-1 1-1h3.2c.5 0 .9.3 1 .8l.8 3a1 1 0 0 1-.3 1L8 10.5c1 2.1 2.4 3.5 4.5 4.5l1.7-1.7a1 1 0 0 1 1-.3l3 .8c.5.1.8.5.8 1V18c0 .6-.4 1-1 1h-1C9.4 19 4 13.6 4 6V5Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+            <span>{{ loc.contact_info }}</span>
+          </p>
+        {% endif %}
+        {% if loc.hours_summary %}
+          <p class="hours-line">{{ loc.hours_summary }}</p>
+        {% endif %}
+        {% if loc.maps_url %}
+          <a class="maps-link" href="{{ loc.maps_url }}" target="_blank" rel="noopener">
+            View on Maps
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </a>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+
+  <section class="products">
+    <p class="eyebrow eyebrow-dark">The Collection</p>
+    <h2>Shop {{ microsite.brand_name }}</h2>
+
+    {% if products|length == 0 %}
+      <div class="empty-state">
+        <svg class="empty-icon" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <path d="M24 16a8 8 0 0 1 16 0" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          <path d="M18 22h28l6 30a4 4 0 0 1-4 4.7H16a4 4 0 0 1-4-4.7l6-30Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+          <path d="M24 30v4M40 30v4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+        <p class="empty-title">New arrivals are on their way</p>
+        <p class="empty-copy">{{ microsite.brand_name }} is restocking the rack — check back soon.</p>
+      </div>
+    {% else %}
+    <div class="product-grid">
+      {% for p in products %}
+      <div class="product-card">
+        <div class="product-image-wrap">
+          {% if p.image_url %}
+            <img src="{{ p.image_url }}" alt="{{ p.name }}" loading="lazy">
+          {% else %}
+            <div class="product-image-placeholder" aria-hidden="true">
+              <svg viewBox="0 0 64 64" fill="none"><path d="M24 16a8 8 0 0 1 16 0" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M18 22h28l6 30a4 4 0 0 1-4 4.7H16a4 4 0 0 1-4-4.7l6-30Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+            </div>
+          {% endif %}
+        </div>
+        <div class="product-info">
+          <p class="product-name">{{ p.name }}</p>
+          <a class="buy-btn" href="{{ p.product_url }}" target="_blank" rel="noopener">View &amp; Buy on Clovical</a>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </section>
+
+  {% if microsite.instagram_url %}
+  <section class="social">
+    <a class="instagram-link" href="{{ microsite.instagram_url }}" target="_blank" rel="noopener">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="5" stroke="currentColor" stroke-width="1.6"/><circle cx="12" cy="12" r="4" stroke="currentColor" stroke-width="1.6"/><circle cx="17.2" cy="6.8" r="1.1" fill="currentColor"/></svg>
+      Follow us on Instagram
+    </a>
+  </section>
+  {% endif %}
+</main>
+
+<footer class="site-footer">
+  <div class="footer-inner">
+    <a class="powered-badge" href="{{ clovical_base_url }}" target="_blank" rel="noopener">
+      Powered by <strong>clovical</strong>
+    </a>
+    <p class="legal-links">
+      <a href="{{ clovical_base_url }}/privacy-policy" target="_blank" rel="noopener">Privacy Policy</a>
+      <span aria-hidden="true">·</span>
+      <a href="{{ clovical_base_url }}/terms-and-conditions" target="_blank" rel="noopener">Terms &amp; Conditions</a>
+      <span aria-hidden="true">·</span>
+      <a href="{{ clovical_base_url }}/cookie-policy" target="_blank" rel="noopener">Cookie Policy</a>
+    </p>
+    <p class="credit">Created by Yashwanth B</p>
+  </div>
+</footer>
+{% endblock %}

@@ -1,13 +1,15 @@
 import json
+import uuid
 from datetime import datetime, timezone
 from urllib.parse import urlencode
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, HTTPException
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from utils.auth_utils import get_admin_from_request, get_shopkeeper_from_request
 from utils.nimbuspost import is_configured as nimbuspost_is_configured
 from utils.db import supabase_admin, run_query
 from utils.asset_version import ASSET_VERSION
+from utils.microsites import TEMPLATE_CHOICES, BASE_DOMAIN
 
 router = APIRouter()
 templates = Jinja2Templates(directory="templates")
@@ -557,6 +559,23 @@ async def admin_stock_page(request: Request):
     if not get_admin_from_request(request):
         return RedirectResponse("/admin/login")
     return render("admin/stock.html", request)
+
+@router.get("/admin/microsites", response_class=HTMLResponse)
+async def admin_microsites_page(request: Request):
+    if not get_admin_from_request(request):
+        return RedirectResponse("/admin/login")
+    return render("admin/microsites.html", request,
+                  template_choices=TEMPLATE_CHOICES, base_domain=BASE_DOMAIN)
+
+@router.get("/admin/microsites/{microsite_id}", response_class=HTMLResponse)
+async def admin_microsite_locations_page(request: Request, microsite_id: str):
+    if not get_admin_from_request(request):
+        return RedirectResponse("/admin/login")
+    try:
+        uuid.UUID(microsite_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Not found")
+    return render("admin/microsite_locations.html", request, microsite_id=microsite_id)
 
 
 # ─── Shopkeeper Panel Pages ─────────────────────────────────────────────────

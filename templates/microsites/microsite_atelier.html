@@ -1,0 +1,260 @@
+{% extends "microsites/base.html" %}
+
+{% block body %}
+{# Atelier uses Cormorant Garamond for display type (Work Sans is already loaded by base.html).
+   A stylesheet <link> is valid inside <body>, and keeping it here means the other templates
+   and base.html never load or change anything for this design. #}
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&display=swap" rel="stylesheet">
+
+{# ---- Hero copy: from meta_description when set, else a generic default ---- #}
+{% set brand = microsite.brand_name %}
+{% set md = (microsite.meta_description or '')|trim %}
+{% set store_phrase = ('our ' ~ (locations|length) ~ ' stores') if locations|length > 1 else brand %}
+{% set head = 'Dressed for the season, made local.' %}
+{% set sub = 'Hand-picked pieces from ' ~ store_phrase ~ ', delivered to your door.' %}
+{% if md %}
+  {% set parts = md.split('. ', 1) %}
+  {% set first = parts[0].rstrip('.') %}
+  {% if first and first|length <= 70 %}
+    {% set head = first if first[-1] in ['!', '?'] else first ~ '.' %}
+    {% if parts|length > 1 and parts[1]|trim %}{% set sub = parts[1]|trim %}{% endif %}
+  {% else %}
+    {% set sub = md|truncate(160) %}
+  {% endif %}
+{% endif %}
+{% set words = head.split(' ') %}
+{% set n_words = words|length %}
+{% set em_n = 2 if n_words > 3 else 1 %}
+{% set head_lead = words[:n_words - em_n]|join(' ') %}
+{% set head_em = words[n_words - em_n:]|join(' ') %}
+
+<div class="atl">
+
+  <header class="atl-header">
+    <div class="atl-header-inner">
+      <nav class="atl-nav" aria-label="Sections">
+        <a href="#atl-shop" class="atl-nav-shop">Shop</a>
+        {% if locations|length > 0 %}<a href="#atl-locations">Locations</a>{% endif %}
+      </nav>
+
+      <a href="#" class="atl-logo" onclick="return false;">
+        {% if microsite.logo_url %}
+          <img src="{{ microsite.logo_url }}" alt="{{ microsite.brand_name }} logo" class="atl-logo-img">
+        {% else %}
+          <span>{{ microsite.brand_name }}</span>
+        {% endif %}
+      </a>
+
+      <div class="atl-header-actions">
+        <button type="button" class="atl-icon-btn" id="atl-search-toggle" aria-expanded="false" aria-controls="atl-search-bar" aria-label="Search products">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="1.6"/><path d="m20 20-3.5-3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="atl-search-bar" id="atl-search-bar" hidden>
+      <input type="text" id="atl-search-input" placeholder="Search {{ microsite.brand_name }} products…" aria-label="Search products">
+    </div>
+  </header>
+
+  <section class="atl-hero{% if not featured_product %} atl-hero-solo{% endif %}">
+    <div class="atl-hero-copy">
+      <p class="atl-eyebrow">The Lookbook &middot; New Arrivals</p>
+      <h1 class="atl-headline">{% if head_lead %}{{ head_lead }} {% endif %}<em>{{ head_em }}</em></h1>
+      <p class="atl-sub">{{ sub }}</p>
+      <a href="#atl-shop" class="atl-cta">
+        <span class="atl-cta-text">Browse the collection</span>
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </a>
+    </div>
+
+    {% if featured_product %}
+    <a class="atl-feature" href="{{ featured_product.product_url }}" target="_blank" rel="noopener">
+      {% if featured_product.image_url %}
+        <img src="{{ featured_product.image_url }}" alt="{{ featured_product.name }}" loading="eager">
+      {% endif %}
+      <span class="atl-feature-cap">
+        <span class="atl-feature-name">{{ featured_product.name }}</span>
+        {% if featured_product.price_display %}<span class="atl-feature-price">{{ featured_product.price_display }}</span>{% endif %}
+      </span>
+    </a>
+    {% endif %}
+  </section>
+
+  <section class="atl-shop" id="atl-shop" aria-label="Shop">
+    {% if products|length == 0 %}
+      <div class="atl-empty-state">
+        <p class="atl-empty-title">New arrivals are on their way</p>
+        <p class="atl-empty-copy">{{ microsite.brand_name }} is restocking the rack &mdash; check back soon.</p>
+      </div>
+    {% else %}
+
+      {% if genders|length > 1 or categories %}
+      <div class="atl-filters">
+        {% if genders|length > 1 %}
+        <div class="atl-chip-row" role="group" aria-label="Filter by">
+          <button type="button" class="atl-chip is-active" data-atl-gender-filter="all">All</button>
+          {% for g in genders %}
+          <button type="button" class="atl-chip" data-atl-gender-filter="{{ g }}">{{ g }}</button>
+          {% endfor %}
+        </div>
+        {% endif %}
+
+        {% if categories %}
+        <div class="atl-chip-row" role="group" aria-label="Filter by category">
+          <button type="button" class="atl-chip is-active" data-atl-category-filter="all">All</button>
+          {% for cat in categories %}
+          <button type="button" class="atl-chip" data-atl-category-filter="{{ cat.name }}">{{ cat.name }}</button>
+          {% endfor %}
+        </div>
+        {% endif %}
+      </div>
+      {% endif %}
+
+      <p class="atl-empty-filter-msg" id="atl-empty-filter-msg" hidden>No products match this filter.</p>
+
+      <div class="atl-grid" id="atl-grid">
+        {% for p in products %}
+        <a class="atl-card{% if loop.index0 % 3 == 1 %} is-offset{% endif %}"
+           href="{{ p.product_url }}"
+           target="_blank" rel="noopener"
+           data-atl-category="{{ p.category or '' }}"
+           data-atl-gender="{{ p.gender or '' }}"
+           data-atl-name="{{ (p.name or '')|lower }}">
+          <div class="atl-card-img atl-tint-{{ loop.index0 % 3 }}">
+            {% if p.image_url %}
+              <img src="{{ p.image_url }}" alt="{{ p.name }}" loading="lazy">
+            {% else %}
+              <svg class="atl-card-placeholder" viewBox="0 0 64 64" fill="none" aria-hidden="true"><path d="M24 16a8 8 0 0 1 16 0" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M18 22h28l6 30a4 4 0 0 1-4 4.7H16a4 4 0 0 1-4-4.7l6-30Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+            {% endif %}
+          </div>
+          <div class="atl-card-body">
+            <p class="atl-card-name">{{ p.name }}</p>
+            <p class="atl-card-price">
+              {% if p.price_display %}<span class="atl-price-now">{{ p.price_display }}</span>{% endif %}
+              {% if p.mrp_display %}<span class="atl-price-mrp">{{ p.mrp_display }}</span>{% endif %}
+              {% if p.discount_pct %}<span class="atl-price-off">{{ p.discount_pct }}% off</span>{% endif %}
+            </p>
+          </div>
+        </a>
+        {% endfor %}
+      </div>
+    {% endif %}
+  </section>
+
+  {% if locations|length > 0 %}
+  <section class="atl-locations" id="atl-locations" aria-labelledby="atl-locations-title">
+    <div class="atl-locations-inner">
+      <h2 class="atl-sr-only" id="atl-locations-title">Our locations</h2>
+      <div class="atl-loc-grid{% if locations|length == 1 %} atl-loc-grid-single{% endif %}">
+        {% for loc in locations %}
+        <div class="atl-loc" id="loc-{{ loc.id }}">
+          <h3 class="atl-loc-name">{{ loc.location_name }}</h3>
+          {% if loc.rating or loc.review_count %}
+            <p class="atl-trust">
+              {% if loc.rating %}<span class="atl-trust-star" aria-hidden="true">&#9733;</span> <span class="atl-trust-rating">{{ "%.1f"|format(loc.rating) }}</span>{% endif %}{% if loc.review_count %} <span class="atl-trust-count">({{ loc.review_count }} review{{ "s" if loc.review_count != 1 else "" }})</span>{% endif %}
+            </p>
+          {% endif %}
+          {% if loc.review_quote %}<p class="atl-quote">&ldquo;{{ loc.review_quote }}&rdquo;</p>{% endif %}
+          {% if loc.address_text %}<p class="atl-loc-line">{{ loc.address_text }}</p>{% endif %}
+          {% if loc.contact_info %}<p class="atl-loc-line">{{ loc.contact_info }}</p>{% endif %}
+          {% if loc.hours_summary %}<p class="atl-hours">{{ loc.hours_summary }}</p>{% endif %}
+          {% if loc.maps_url %}
+            <a class="atl-loc-link" href="{{ loc.maps_url }}" target="_blank" rel="noopener">Get directions <span aria-hidden="true">&rarr;</span></a>
+          {% endif %}
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+  </section>
+  {% endif %}
+
+  {% if microsite.instagram_url %}
+  <section class="atl-social">
+    <a class="atl-instagram" href="{{ microsite.instagram_url }}" target="_blank" rel="noopener">
+      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="5" stroke="currentColor" stroke-width="1.6"/><circle cx="12" cy="12" r="4" stroke="currentColor" stroke-width="1.6"/><circle cx="17.2" cy="6.8" r="1.1" fill="currentColor"/></svg>
+      Follow us on Instagram
+    </a>
+  </section>
+  {% endif %}
+
+  <footer class="atl-footer">
+    <div class="atl-footer-inner">
+      <a class="atl-powered" href="{{ clovical_base_url }}" target="_blank" rel="noopener">Powered by clovical</a>
+      <p class="atl-legal">
+        <a href="{{ clovical_base_url }}/privacy-policy" target="_blank" rel="noopener">Privacy</a>
+        <span aria-hidden="true">&middot;</span>
+        <a href="{{ clovical_base_url }}/terms-and-conditions" target="_blank" rel="noopener">Terms</a>
+        <span aria-hidden="true">&middot;</span>
+        <a href="{{ clovical_base_url }}/cookie-policy" target="_blank" rel="noopener">Cookies</a>
+      </p>
+      <p class="atl-credit">Created by Yashwanth B</p>
+    </div>
+  </footer>
+</div>
+
+<script>
+(function () {
+  // ---- Search toggle ----
+  var searchToggle = document.getElementById('atl-search-toggle');
+  var searchBar = document.getElementById('atl-search-bar');
+  var searchInput = document.getElementById('atl-search-input');
+  if (searchToggle && searchBar) {
+    searchToggle.addEventListener('click', function () {
+      var isHidden = searchBar.hasAttribute('hidden');
+      if (isHidden) {
+        searchBar.removeAttribute('hidden');
+        searchToggle.setAttribute('aria-expanded', 'true');
+        searchInput.focus();
+      } else {
+        searchBar.setAttribute('hidden', '');
+        searchToggle.setAttribute('aria-expanded', 'false');
+      }
+    });
+  }
+
+  // ---- Combined filter: gender chips + category chips + search ----
+  var cards = Array.prototype.slice.call(document.querySelectorAll('.atl-card'));
+  var genderBtns = Array.prototype.slice.call(document.querySelectorAll('[data-atl-gender-filter]'));
+  var categoryBtns = Array.prototype.slice.call(document.querySelectorAll('[data-atl-category-filter]'));
+  var emptyMsg = document.getElementById('atl-empty-filter-msg');
+  var state = { gender: 'all', category: 'all', search: '' };
+
+  function applyFilter() {
+    var visibleCount = 0;
+    cards.forEach(function (card) {
+      var matchesGender = state.gender === 'all' || card.getAttribute('data-atl-gender') === state.gender;
+      var matchesCategory = state.category === 'all' || card.getAttribute('data-atl-category') === state.category;
+      var matchesSearch = !state.search || card.getAttribute('data-atl-name').indexOf(state.search) !== -1;
+      var visible = matchesGender && matchesCategory && matchesSearch;
+      card.style.display = visible ? '' : 'none';
+      // Editorial stagger: every 2nd visible card (the middle column) sits lower.
+      // Re-assigned here because hidden cards would otherwise throw off :nth-child.
+      card.classList.toggle('is-offset', visible && visibleCount % 3 === 1);
+      if (visible) visibleCount++;
+    });
+    if (emptyMsg) emptyMsg.hidden = visibleCount !== 0;
+  }
+
+  function wireChips(buttons, attr, key) {
+    buttons.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        buttons.forEach(function (b) { b.classList.remove('is-active'); });
+        btn.classList.add('is-active');
+        state[key] = btn.getAttribute(attr);
+        applyFilter();
+      });
+    });
+  }
+  wireChips(genderBtns, 'data-atl-gender-filter', 'gender');
+  wireChips(categoryBtns, 'data-atl-category-filter', 'category');
+
+  if (searchInput) {
+    searchInput.addEventListener('input', function () {
+      state.search = searchInput.value.trim().toLowerCase();
+      applyFilter();
+    });
+  }
+})();
+</script>
+{% endblock %}

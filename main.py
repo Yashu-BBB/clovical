@@ -17,7 +17,9 @@ from slowapi.errors import RateLimitExceeded
 import redis.asyncio as aioredis
 import os
 
-from routers import auth, products, orders, shopkeepers, admin, analytics, public, categories, shopkeeper_auth, shopkeeper_panel, product_requests, customer_auth, payments, notifications, cart
+from routers import auth, products, orders, shopkeepers, admin, analytics, public, categories, shopkeeper_auth, shopkeeper_panel, product_requests, customer_auth, payments, notifications, cart, microsites_admin
+from routers.microsite_public import serve_microsite_host
+from utils.microsites import classify_host
 from utils.db import supabase_admin, run_query, run_blocking
 from utils.cache import init_redis, close_redis
 from utils.login_throttle import is_blocked as login_ip_blocked
@@ -141,6 +143,16 @@ async def track_and_protect(request: Request, call_next):
     if await login_ip_blocked(client_ip):
         return JSONResponse({"detail": "Too many failed attempts"}, status_code=429)
 
+    # ─── Shop microsite hosts (luckyfashion.clovical.in, ...) ──────────────
+    # Handled entirely here, AFTER the IP block above (genuine security) and
+    # BEFORE visitor tracking (so shop traffic never pollutes the admin
+    # "active visitors" numbers) and WITHOUT calling the rest of the app: a
+    # shop host can only ever reach "/", "/robots.txt", "/sitemap.xml" and
+    # /static/microsites/*. See routers/microsite_public.py.
+    is_microsite, microsite_subdomain = classify_host(request.headers.get("host"))
+    if is_microsite:
+        return await serve_microsite_host(request, call_next, microsite_subdomain)
+
     # Log visitors (only customer pages, not static/api/admin).
     # Fire-and-forget: this is best-effort analytics, not something the
     # customer's page render should ever wait on. asyncio.create_task lets
@@ -239,3 +251,4 @@ app.include_router(customer_auth.router, prefix="/api/customer-auth")
 app.include_router(payments.router, prefix="/api/payments/cashfree")
 app.include_router(notifications.router, prefix="/api/notifications")
 app.include_router(cart.router, prefix="/api/cart")
+app.include_router(microsites_admin.router, prefix="/api/admin/microsites")
