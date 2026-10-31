@@ -110,14 +110,26 @@ const Wishlist = {
       items.splice(idx, 1);
       showToast("Removed from wishlist", "warning");
     } else {
-      items.push({ id: product.id, name: product.name, price: product.our_price, image: product.image, code: product.shopkeeper_code });
+      items.push({ id: product.id, name: product.name, price: product.our_price, image: product.image });
       showToast("Saved to wishlist");
     }
     this.save(items);
     return idx === -1;
   },
   has(id) { return this.get().some(i => i.id === id); },
-  count() { return this.get().length; }
+  count() { return this.get().length; },
+  // Wishlists saved by older versions stored a shopkeeper `code` per item.
+  // Customers must never see it, so drop it from localStorage. Everything else
+  // on the item is kept, so existing wishlists keep working. Writes straight
+  // to localStorage (no server push needed: the server drops it on its own).
+  scrub() {
+    try {
+      const items = this.get();
+      if (items.some(i => i && "code" in i)) {
+        localStorage.setItem("clovical_wishlist", JSON.stringify(items.map(i => { const { code, ...rest } = i; return rest; })));
+      }
+    } catch (e) { /* corrupt/blocked storage: nothing to clean */ }
+  }
 };
 
 // ─── Cart/Wishlist server sync (logged-in customers only) ─────────────────
@@ -139,6 +151,8 @@ const CartSync = {
       if (!this._loggedIn) return;
 
       const server = await apiFetch("/api/cart/mine");
+      // Items the server stripped (their shop's products can't be ordered online).
+      this._dropRemoved(server.removed);
       const mergedCart = this._mergeCart(Cart.get(), server.cart || []);
       const mergedWishlist = this._mergeWishlist(Wishlist.get(), server.wishlist || []);
       Cart.save(mergedCart);
@@ -151,6 +165,19 @@ const CartSync = {
       // fine from localStorage alone, so there's nothing else to do here.
       this._loggedIn = this._loggedIn ?? false;
     }
+  },
+
+  // Removes items the server refused (showcase shops) from this browser's cart,
+  // tells the customer, and lets the cart page re-render. Writes localStorage
+  // directly so it does not trigger another push.
+  _dropRemoved(removed) {
+    if (!removed || !removed.length) return;
+    const ids = new Set(removed.map(r => String(r.id)));
+    localStorage.setItem("clovical_cart", JSON.stringify(Cart.get().filter(i => !ids.has(String(i.id)))));
+    updateCartBadge();
+    const names = removed.map(r => r.name).join(", ");
+    showToast(`${names} can't be ordered online, so it was removed from your cart. Please visit the shop.`, "warning");
+    window.dispatchEvent(new CustomEvent("cart-items-removed", { detail: { items: removed } }));
   },
 
   // Local qty wins ties (favors whatever the customer just did in this
@@ -182,10 +209,11 @@ const CartSync = {
 
   async _pushNow() {
     try {
-      await apiFetch("/api/cart/mine", {
+      const res = await apiFetch("/api/cart/mine", {
         method: "PUT",
         body: JSON.stringify({ cart: Cart.get(), wishlist: Wishlist.get() }),
       });
+      this._dropRemoved(res && res.removed);
     } catch (e) {
       // Best-effort — localStorage already has the source of truth for
       // this browser, so a failed sync just means it retries next change.
@@ -193,7 +221,7 @@ const CartSync = {
   },
 };
 
-document.addEventListener("DOMContentLoaded", () => CartSync.init());
+document.addEventListener("DOMContentLoaded", () => { Wishlist.scrub(); CartSync.init(); });
 
 function updateCartBadge() {
   const badge = document.getElementById("cart-badge");

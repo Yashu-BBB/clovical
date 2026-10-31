@@ -16,12 +16,40 @@ from utils.auth_utils import require_admin
 from utils.notifications import check_out_of_stock
 from utils.stock_utils import derive_total_stock
 from utils.image_utils import compress_to_webp
+from utils.plans import (
+    can_order, get_shopkeeper_plan, get_shop_locations,
+    get_showcase_shopkeeper_ids_safe, orderability,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 limiter = Limiter(key_func=get_remote_address)
 
-SAFE_FIELDS = "id,name,description,our_price,mrp,sizes,colors,image,images,category,gender,featured,stock,size_stock,color_stock,shopkeeper_code,view_count,created_at,size_chart,fabric"
+# Public product columns. shopkeeper_code is deliberately NOT here any more:
+# customers must never see it (it stays in the admin and shopkeeper panels).
+SAFE_FIELDS = "id,name,description,our_price,mrp,sizes,colors,image,images,category,gender,featured,stock,size_stock,color_stock,view_count,created_at,size_chart,fabric"
+
+# Used ONLY for the single-product endpoint, which needs the owning shop to look
+# up its plan. shopkeeper_id is stripped again before anything is returned.
+PRODUCT_DETAIL_SELECT = SAFE_FIELDS + ",shopkeeper_id"
+
+# Never allowed in any public response, even if an old cached row still has them.
+_PRIVATE_KEYS = ("shopkeeper_code", "shopkeeper_id", "shopkeeper_price")
+
+
+def _public_rows(rows):
+    """Strips private keys from list rows. Also protects against rows that were
+    cached by the previous version (which still carried shopkeeper_code)."""
+    return [{k: v for k, v in r.items() if k not in _PRIVATE_KEYS} for r in (rows or [])]
+
+
+def _exclude_showcase(query, showcase_ids):
+    """Hides products of showcase-plan shops from browse/search/home/related.
+    NULL shopkeeper_id rows are kept (a plain NOT IN would drop them)."""
+    if not showcase_ids:
+        return query
+    id_list = ",".join(str(int(i)) for i in showcase_ids)
+    return query.or_(f"shopkeeper_id.is.null,shopkeeper_id.not.in.({id_list})")
 
 MAX_IMAGE_SIZE = 5 * 1024 * 1024  # 5MB per image
 MAX_TOTAL_IMAGES = 6
@@ -58,7 +86,7 @@ async def _upload_product_image(img: UploadFile) -> str:
 async def list_products(
     request: Request,
     category: Optional[str] = None,
-    search: Optional[str] = None,      # searches name, color, size, category, shopkeeper code
+    search: Optional[str] = None,      # searches name, color, size, category
     sort: Optional[str] = None,
     featured: Optional[bool] = None,
     gender: Optional[str] = None,
@@ -71,10 +99,13 @@ async def list_products(
     cache_key = f"products:list:{category}:{search}:{sort}:{featured}:{gender}:{min_price}:{max_price}:{sizes}:{colors}:{on_sale}"
     cached = await cache_get(cache_key)
     if cached:
-        return cached
+        return _public_rows(cached)
 
     try:
-        query = supabase_admin.table("products").select(SAFE_FIELDS).gt("stock", 0)
+        showcase_ids = await get_showcase_shopkeeper_ids_safe()
+        query = _exclude_showcase(
+            supabase_admin.table("products").select(SAFE_FIELDS).gt("stock", 0), showcase_ids
+        )
         if category:
             query = query.eq("category", category)
         if featured is not None:
@@ -83,12 +114,11 @@ async def list_products(
             query = query.eq("gender", gender)
 
         if search:
-            # name / category / shopkeeper_code text match, or search term present in the sizes/colors JSONB arrays
+            # name / category text match, or search term present in the sizes/colors JSONB arrays
             safe_search = search.replace('"', '')
             query = query.or_(
                 f'name.ilike.%{safe_search}%,'
                 f'category.ilike.%{safe_search}%,'
-                f'shopkeeper_code.ilike.%{safe_search}%,'
                 f'colors.cs.["{safe_search}"],'
                 f'sizes.cs.["{safe_search}"]'
             )
@@ -128,7 +158,7 @@ async def list_products(
             query = query.order("featured", desc=True).order("created_at", desc=True)
 
         res = await run_query(query)
-        data = res.data or []
+        data = _public_rows(res.data)
         await cache_set(cache_key, data, ttl=900)
         return data
     except Exception as e:
@@ -144,7 +174,10 @@ async def get_filter_options(request: Request, gender: Optional[str] = None):
     if cached:
         return cached
     try:
-        query = supabase_admin.table("products").select("sizes,colors,our_price").gt("stock", 0)
+        query = _exclude_showcase(
+            supabase_admin.table("products").select("sizes,colors,our_price").gt("stock", 0),
+            await get_showcase_shopkeeper_ids_safe(),
+        )
         if gender:
             query = query.eq("gender", gender)
         res = await run_query(query)
@@ -179,10 +212,14 @@ async def get_filter_options(request: Request, gender: Optional[str] = None):
 async def featured_products():
     cached = await cache_get("products:featured")
     if cached:
-        return cached
+        return _public_rows(cached)
     try:
-        res = await run_query(supabase_admin.table("products").select(SAFE_FIELDS).eq("featured", True).gt("stock", 0).limit(8))
-        data = res.data or []
+        q = _exclude_showcase(
+            supabase_admin.table("products").select(SAFE_FIELDS).eq("featured", True).gt("stock", 0),
+            await get_showcase_shopkeeper_ids_safe(),
+        )
+        res = await run_query(q.limit(8))
+        data = _public_rows(res.data)
         await cache_set("products:featured", data, ttl=900)
         return data
     except Exception as e:
@@ -196,7 +233,10 @@ async def list_categories():
     if cached:
         return cached
     try:
-        res = await run_query(supabase_admin.table("products").select("category").gt("stock", 0))
+        res = await run_query(_exclude_showcase(
+            supabase_admin.table("products").select("category").gt("stock", 0),
+            await get_showcase_shopkeeper_ids_safe(),
+        ))
         cats = list(set(p["category"] for p in (res.data or []) if p.get("category")))
         await cache_set("products:categories", cats, ttl=1800)
         return cats
@@ -205,12 +245,54 @@ async def list_categories():
         return []
 
 
+async def _present_product(row: dict) -> dict:
+    """What the product page receives: no private keys, plus whether it can be
+    ordered. For a showcase shop's product it also carries the shop's public
+    name/address/contact/maps details (from microsite_locations) for the
+    "please visit the shop" box. The plan is looked up per request from the
+    cached plan map, so the cached product row itself never goes stale on a
+    plan change."""
+    out = {k: v for k, v in row.items() if k not in _PRIVATE_KEYS}
+    out["can_order"] = True
+    try:
+        sk = row.get("shopkeeper_id")
+        if not can_order(await get_shopkeeper_plan(sk)):
+            out["can_order"] = False
+            out["shop_locations"] = await get_shop_locations(sk)
+    except Exception as e:
+        # Display only — create_order enforces the plan and fails closed.
+        logger.warning(f"Plan lookup failed for product {row.get('id')}: {e}")
+    return out
+
+
+class OrderabilityRequest(BaseModel):
+    ids: List[str]
+
+
+@router.post("/orderability")
+@limiter.limit("60/minute")
+async def products_orderability(request: Request, body: OrderabilityRequest):
+    """Public, tiny, no-auth: tells the cart / checkout / wishlist pages which
+    products can be ordered online and which ship from the shop itself (no
+    clovical delivery fee). Returns booleans only — no prices, no shop data."""
+    ids = body.ids[:50]
+    try:
+        return {"items": await orderability(ids)}
+    except Exception as e:
+        logger.error(f"Orderability lookup failed: {e}", exc_info=True)
+        raise HTTPException(status_code=503, detail="Could not check these items right now. Please try again.")
+
+
 @router.get("/{product_id}")
 @limiter.limit("60/minute")
 async def get_product(request: Request, product_id: str):
     cache_key = f"product:{product_id}"
     try:
         cached = await two_layer_get(cache_key)
+        # A row cached by the previous version has no shopkeeper_id, so its plan
+        # can't be looked up: treat it as a miss and refetch.
+        if cached and "shopkeeper_id" not in cached:
+            cached = None
         if cached:
             # View count still increments on every request, cache hit or miss.
             # Read the live count rather than the cached one so concurrent
@@ -224,15 +306,15 @@ async def get_product(request: Request, product_id: str):
                     logger.info(f"Product view incremented (cache hit): {product_id}")
             except Exception as e:
                 logger.warning(f"View count increment failed for {product_id}: {e}")
-            return cached
+            return await _present_product(cached)
 
-        res = await run_query(supabase_admin.table("products").select(SAFE_FIELDS).eq("id", product_id).single())
+        res = await run_query(supabase_admin.table("products").select(PRODUCT_DETAIL_SELECT).eq("id", product_id).single())
         if not res.data:
             raise HTTPException(status_code=404, detail="Product not found")
         await run_query(supabase_admin.table("products").update({"view_count": res.data["view_count"] + 1}).eq("id", product_id))
         logger.info(f"Product view incremented: {product_id}")
         await two_layer_set(cache_key, res.data, redis_ttl=900, mem_ttl=120)
-        return res.data
+        return await _present_product(res.data)
     except HTTPException:
         raise
     except Exception as e:
@@ -266,20 +348,25 @@ async def product_reviews(product_id: str):
 
 @router.get("/{product_id}/related")
 async def related_products(product_id: str):
-    cache_key = f"product:{product_id}:related"
+    # Key starts with "products:" so every "products:*" cache clear (including
+    # the one fired when a microsite's plan changes) also drops it.
+    cache_key = f"products:related:{product_id}"
     try:
         cached = await cache_get(cache_key)
-        if cached:
-            return cached
+        if cached is not None:
+            return _public_rows(cached)
 
         prod = await run_query(supabase_admin.table("products").select("category,gender").eq("id", product_id).single())
         if not prod.data:
             return []
-        q = supabase_admin.table("products").select(SAFE_FIELDS).eq("category", prod.data["category"]).neq("id", product_id).gt("stock", 0).limit(4)
+        q = _exclude_showcase(
+            supabase_admin.table("products").select(SAFE_FIELDS).eq("category", prod.data["category"]).neq("id", product_id).gt("stock", 0),
+            await get_showcase_shopkeeper_ids_safe(),
+        ).limit(4)
         if prod.data.get("gender"):
             q = q.eq("gender", prod.data["gender"])
         res = await run_query(q)
-        data = res.data or []
+        data = _public_rows(res.data)
         await cache_set(cache_key, data, ttl=900)
         return data
     except Exception as e:

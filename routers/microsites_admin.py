@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 
 from utils.auth_utils import require_admin
 from utils import microsites as ms
+from utils.plans import VALID_PLANS
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -40,10 +41,14 @@ class MicrositeUpdate(BaseModel):
     meta_keywords: Optional[str] = Field(None, max_length=500)
     instagram_url: Optional[str] = Field(None, max_length=1000)
     template_id: str = Field(ms.DEFAULT_TEMPLATE_ID, max_length=50)
+    # showcase | self_ship | full. Optional here so an old legacy microsite
+    # (plan NULL) can be edited without choosing one; required on create.
+    plan: Optional[str] = Field(None, max_length=20)
 
 
 class MicrositeCreate(MicrositeUpdate):
     subdomain: str = Field(..., max_length=63)
+    plan: str = Field(..., max_length=20)
 
 
 class LocationBody(BaseModel):
@@ -83,7 +88,18 @@ def _require_uuid(value: str, what: str) -> str:
         raise HTTPException(status_code=404, detail=f"{what} not found")
 
 
-def _microsite_fields(body: MicrositeUpdate) -> dict:
+def _clean_plan(raw: Optional[str], *, required: bool) -> Optional[str]:
+    plan = (raw or "").strip().lower() or None
+    if plan is None:
+        if required:
+            raise HTTPException(status_code=400, detail="Please choose a plan")
+        return None
+    if plan not in VALID_PLANS:
+        raise HTTPException(status_code=400, detail="Unknown plan")
+    return plan
+
+
+def _microsite_fields(body: MicrositeUpdate, *, plan_required: bool = False) -> dict:
     brand_name = (body.brand_name or "").strip()
     if not brand_name:
         raise HTTPException(status_code=400, detail="Brand name is required")
@@ -98,6 +114,7 @@ def _microsite_fields(body: MicrositeUpdate) -> dict:
         "meta_keywords": _clean(body.meta_keywords),
         "instagram_url": _clean_http_url(body.instagram_url, "Instagram URL"),
         "template_id": template_id,
+        "plan": _clean_plan(body.plan, required=plan_required),
     }
 
 
@@ -151,7 +168,7 @@ async def create_microsite(body: MicrositeCreate, admin=Depends(require_admin)):
     subdomain, error = ms.validate_subdomain(body.subdomain)
     if error:
         raise HTTPException(status_code=400, detail=error)
-    fields = _microsite_fields(body)
+    fields = _microsite_fields(body, plan_required=True)
     try:
         if await ms.get_microsite_by_subdomain(subdomain):
             raise HTTPException(status_code=409, detail=f"Subdomain '{subdomain}' is already in use")
@@ -190,10 +207,14 @@ async def get_microsite(microsite_id: str, admin=Depends(require_admin)):
 @router.put("/{microsite_id}")
 async def update_microsite(microsite_id: str, body: MicrositeUpdate, admin=Depends(require_admin)):
     microsite_id = _require_uuid(microsite_id, "Microsite")
-    fields = _microsite_fields(body)           # note: subdomain is immutable, never in `fields`
     try:
-        if not await ms.get_microsite_by_id(microsite_id):
+        existing = await ms.get_microsite_by_id(microsite_id)
+        if not existing:
             raise HTTPException(status_code=404, detail="Microsite not found")
+        # A microsite that already has a plan cannot be edited back to "no plan"
+        # (that would silently turn it into a legacy shop); a legacy one may
+        # stay empty. Note: subdomain is immutable, never in `fields`.
+        fields = _microsite_fields(body, plan_required=bool(existing.get("plan")))
         updated = await ms.update_microsite(microsite_id, fields)
         await ms.invalidate_microsite_cache()
         return updated

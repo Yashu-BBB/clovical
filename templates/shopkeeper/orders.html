@@ -76,10 +76,10 @@
       <div class="table-wrap table-card-wrap">
         <table class="table-card">
           <thead>
-            <tr><th>Product</th><th>Size / Color</th><th>You Get</th><th>Payment</th><th>Status</th><th>Date</th><th>Actions</th></tr>
+            <tr><th>Product</th><th>Size / Color</th><th>You Get</th><th>Payment</th><th>Status</th><th>Ship To</th><th>Date</th><th>Actions</th></tr>
           </thead>
           <tbody id="orders-body">
-            <tr><td colspan="7" style="text-align:center;padding:32px;color:var(--muted)">Loading...</td></tr>
+            <tr><td colspan="8" style="text-align:center;padding:32px;color:var(--muted)">Loading...</td></tr>
           </tbody>
         </table>
       </div>
@@ -98,18 +98,92 @@
   </div>
 </div>
 
+<!-- Self-ship: update shipping status -->
+<div class="modal-overlay" id="ship-modal">
+  <div class="modal" style="max-width:420px">
+    <div class="modal-header">
+      <h3 class="modal-title">Update Shipping</h3>
+      <button class="modal-close" onclick="closeShipModal()">×</button>
+    </div>
+    <div id="ship-modal-alert"></div>
+    <p style="font-size:0.85rem;color:var(--muted);margin:0 0 14px">You deliver this order yourself. Update its status here so the customer and Clovical can see where it is.</p>
+    <div class="form-group">
+      <label class="form-label">Status</label>
+      <select class="form-control" id="ship-status">
+        <option value="shipped">Shipped</option>
+        <option value="delivered">Delivered</option>
+      </select>
+    </div>
+    <div class="form-group">
+      <label class="form-label">Tracking note (optional)</label>
+      <input type="text" class="form-control" id="ship-note" maxlength="200" placeholder="e.g. Sent with Raju, arriving Friday">
+    </div>
+    <button class="btn btn-primary btn-block" id="ship-save-btn" onclick="saveShipping()">Save</button>
+  </div>
+</div>
+
 <div id="toast-container"></div>
 <script src="/static/js/shared.js?v={{ ASSET_V }}"></script>
 <script>
+let ordersById = {};
+let shipOrderId = null;
+
+// Customer details are only ever sent by the server for this shop's OWN
+// self-shipped orders (o.customer). Everywhere else there is nothing to show.
+function shipToCell(o) {
+  if (!o.self_ship) return '<span style="color:var(--muted);font-size:0.78rem">Delivered by Clovical</span>';
+  if (!o.customer) return '<span style="color:var(--muted);font-size:0.78rem">Not available</span>';
+  const c = o.customer;
+  const phone = c.phone ? `<a href="tel:${escapeHtml(c.phone)}">${escapeHtml(c.phone)}</a>` : '';
+  return `<div style="font-size:0.8rem;line-height:1.5"><span class="badge badge-gold">🏪 You ship this</span><br>
+    <strong>${escapeHtml(c.name || '')}</strong><br>${phone}<br>
+    ${escapeHtml(c.address || '')}${c.city ? ', ' + escapeHtml(c.city) : ''}${c.pincode ? ' - ' + escapeHtml(c.pincode) : ''}
+    ${o.tracking_id ? `<br><span style="color:var(--muted)">Note: ${escapeHtml(o.tracking_id)}</span>` : ''}</div>`;
+}
+
+function openShipModal(orderId) {
+  const o = ordersById[orderId];
+  if (!o) return;
+  shipOrderId = orderId;
+  document.getElementById('ship-status').value = o.status === 'shipped' ? 'delivered' : 'shipped';
+  document.getElementById('ship-note').value = o.tracking_id || '';
+  document.getElementById('ship-modal-alert').innerHTML = '';
+  document.getElementById('ship-modal').classList.add('open');
+}
+function closeShipModal() { document.getElementById('ship-modal').classList.remove('open'); }
+
+async function saveShipping() {
+  const btn = document.getElementById('ship-save-btn');
+  btn.disabled = true;
+  try {
+    await apiFetch(`/api/orders/shopkeeper/${shipOrderId}/self-ship-status`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        status: document.getElementById('ship-status').value,
+        tracking_note: document.getElementById('ship-note').value.trim()
+      })
+    });
+    closeShipModal();
+    showToast('Shipping updated');
+    loadOrders();
+  } catch (e) {
+    document.getElementById('ship-modal-alert').innerHTML = `<div class="alert alert-danger">${escapeHtml(e.message || 'Failed to update')}</div>`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 async function loadOrders() {
   const status = document.getElementById('filter-status').value;
   try {
     const orders = await apiFetch(`/api/orders/shopkeeper/mine${status ? '?status=' + status : ''}`);
     const body = document.getElementById('orders-body');
     if (!orders.length) {
-      body.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:32px;color:var(--muted)">No orders yet.</td></tr>';
+      body.innerHTML = '<tr><td colspan="8" style="text-align:center;padding:32px;color:var(--muted)">No orders yet.</td></tr>';
       return;
     }
+    ordersById = {};
+    orders.forEach(o => { ordersById[o.id] = o; });
     body.innerHTML = orders.map(o => `
       <tr>
         <td data-label="Product" style="display:flex;align-items:center;gap:8px">
@@ -120,11 +194,13 @@ async function loadOrders() {
         <td data-label="You Get"><strong>₹${Number(o.shopkeeper_price).toLocaleString('en-IN')}</strong></td>
         <td data-label="Payment">${(o.payment_type || '—').toUpperCase()} · <span class="badge badge-${o.payment_status === 'received' || o.payment_status === 'verified' ? 'success' : 'muted'}">${o.payment_status}</span></td>
         <td data-label="Status"><span class="badge badge-gold">${o.status}</span></td>
+        <td data-label="Ship To">${shipToCell(o)}</td>
         <td data-label="Date">${new Date(o.created_at).toLocaleDateString('en-IN')}</td>
         <td class="td-actions" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
           <select class="packing-status-select" data-order-id="${o.id}" data-previous-value="${o.packing_status || 'unpacked'}" onchange="updatePackingStatus('${o.id}', this)">
             ${['unpacked', 'packed', 'shipped'].map(val => `<option value="${val}" ${(o.packing_status || 'unpacked') === val ? 'selected' : ''}>${val.charAt(0).toUpperCase() + val.slice(1)}</option>`).join('')}
           </select>
+          ${o.can_ship ? `<button class="btn btn-primary btn-sm" onclick="openShipModal('${o.id}')">🚚 Update Shipping</button>` : ''}
           <button class="btn btn-outline btn-sm" onclick="viewOrderDetail('${o.id}')">View Details</button>
           ${o.package_pdf_status === 'ready' ? `<button class="btn btn-outline btn-sm" onclick="downloadPackagePDF('${o.id}', this)">📦 Package PDF</button>` : ''}
         </td>

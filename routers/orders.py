@@ -18,6 +18,10 @@ from utils.label_generator import build_shopkeeper_package_pdf
 from utils.cache import cache_get, cache_set, cache_delete, two_layer_get, two_layer_set, mem_clear_pattern, cache_clear_pattern
 from utils.notifications import notify_admins, notify_shopkeeper, notify_customer, check_out_of_stock
 from utils.sms_utils import send_order_sms
+from utils.plans import (
+    plans_for_products, can_order, delivery_mode_for_plan, order_is_self_ship,
+    MODE_SELF_SHIP, MODE_LEGACY,
+)
 # Reused as-is for the Cashfree path below — create_order() must never
 # reimplement Cashfree order-creation/session logic itself (see routers/
 # payments.py docstring for why that file owns this end-to-end).
@@ -65,6 +69,12 @@ class StatusUpdate(BaseModel):
     courier_name: str | None = None
     payment_status: str | None = None
     refund_status: str | None = None
+
+
+class SelfShipStatusUpdate(BaseModel):
+    # Only for orders whose delivery_mode is self_ship (the shop delivers).
+    status: Literal["shipped", "delivered"]
+    tracking_note: str | None = Field(default=None, max_length=200)
 
 
 class PackingStatusUpdate(BaseModel):
@@ -357,6 +367,16 @@ async def create_shipment_for_order(order: dict) -> dict | None:
     """
     order_id = order.get("id")
     try:
+        # Self-shipped orders never touch Nimbuspost. delivery_mode is stamped on
+        # the order at creation; if the caller's dict doesn't carry it, read it.
+        mode = order.get("delivery_mode") if "delivery_mode" in order else None
+        if "delivery_mode" not in order:
+            mres = await run_query(supabase_admin.table("orders").select("delivery_mode").eq("id", order_id).single())
+            mode = (mres.data or {}).get("delivery_mode")
+        if mode == MODE_SELF_SHIP:
+            logger.info(f"Order {order_id} is self-shipped by the shop — no Nimbuspost shipment")
+            return None
+
         if order.get("nimbuspost_awb"):
             logger.info(f"Order {order_id} already has a NimbusPost shipment — skipping")
             return None
@@ -496,10 +516,59 @@ async def create_order(order: OrderRequest, request: Request, customer=Depends(r
     #   - the item-count surcharge (more items -> more courier weight)
     #   - the flat COD surcharge, from order.payment_method (validated by
     #     pydantic above)
-    base_delivery_fee = await get_delivery_fee()
-    item_surcharge = calc_item_count_surcharge(total_item_count)
-    cod_extra = COD_SURCHARGE if order.payment_method == "cod" else 0.0
-    total_delivery_fee = base_delivery_fee + item_surcharge + cod_extra
+
+    # ── Subscription plans (microsite shops) ─────────────────────────────
+    # Resolve every cart product's shop plan BEFORE creating anything, so a
+    # showcase item is rejected without touching stock. This fails CLOSED: if
+    # the plan can't be determined, no order is created.
+    #   showcase  -> rejected here (details-only shop)
+    #   self_ship -> the shop ships it: no delivery fee, no COD surcharge, no
+    #                Nimbuspost; stamped on the row as delivery_mode
+    #   full / no plan (legacy) -> exactly as before
+    try:
+        item_pids = [str(uuid.UUID(str(i.product_id))) for i in order.items]
+    except (ValueError, AttributeError, TypeError):
+        raise HTTPException(status_code=404, detail="One of the products in your cart could not be found.")
+    try:
+        plan_by_pid = await plans_for_products(item_pids)
+    except Exception as e:
+        logger.error(f"Plan lookup failed during create_order: {e}", exc_info=True)
+        raise HTTPException(status_code=503, detail="We couldn't verify your cart right now. Please try again in a moment.")
+
+    blocked_names = []
+    for pid, line in zip(item_pids, order.items):
+        info = plan_by_pid.get(pid)
+        if info and not can_order(info["plan"]):
+            if info["name"] not in blocked_names:
+                blocked_names.append(info["name"])
+    if blocked_names:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"{', '.join(blocked_names)} can't be ordered online — this shop's products "
+                "can only be bought by visiting the shop. Please remove "
+                f"{'it' if len(blocked_names) == 1 else 'them'} from your cart and try again."
+            ),
+        )
+
+    mode_by_pid = {
+        pid: delivery_mode_for_plan(plan_by_pid[pid]["plan"]) if pid in plan_by_pid else MODE_LEGACY
+        for pid in item_pids
+    }
+    # Only units from full / legacy shops are delivered by Clovical, so only
+    # they carry a delivery fee. An all-self_ship cart pays no delivery fee and
+    # no COD surcharge; a mixed cart is charged as if it had only the
+    # full/legacy items.
+    chargeable_units = sum(
+        line.qty for pid, line in zip(item_pids, order.items) if mode_by_pid[pid] != MODE_SELF_SHIP
+    )
+    if chargeable_units > 0:
+        base_delivery_fee = await get_delivery_fee()
+        item_surcharge = calc_item_count_surcharge(chargeable_units)
+        cod_extra = COD_SURCHARGE if order.payment_method == "cod" else 0.0
+        total_delivery_fee = base_delivery_fee + item_surcharge + cod_extra
+    else:
+        total_delivery_fee = 0.0
 
     # checkout_group_id ties every order row created from this one checkout
     # together — one per distinct product/size/colour/qty-unit in the cart.
@@ -526,7 +595,7 @@ async def create_order(order: OrderRequest, request: Request, customer=Depends(r
     # checkout never leaves a partial order behind.
     created_lines: list[dict] = []   # for rollback + notifications
     main_image_url_for_response = None
-    delivery_fee_remaining = total_delivery_fee  # assigned to the very first row created
+    delivery_fee_remaining = total_delivery_fee  # assigned to the first row that Clovical delivers
 
     async def _rollback_created_lines():
         for line in reversed(created_lines):
@@ -588,13 +657,15 @@ async def create_order(order: OrderRequest, request: Request, customer=Depends(r
             if main_image_url_for_response is None:
                 main_image_url_for_response = main_image_url
 
-            # The whole checkout's delivery fee lands entirely on the very
-            # first order row created (across all lines) — every other row
-            # gets 0. This keeps "sum(delivery_fee) across the group" the
+            # The whole checkout's delivery fee lands entirely on the first
+            # order row Clovical delivers (self_ship rows always get 0) —
+            # every other row gets 0. This keeps "sum(delivery_fee) across the group" the
             # correct total (used by payments.py for Cashfree, and by the
             # admin panel) without splitting one indivisible shipping fee
             # awkwardly across several product rows.
+            row_mode = mode_by_pid.get(str(uuid.UUID(str(cart_item.product_id))), MODE_LEGACY)
             row_template = {
+                "delivery_mode": row_mode,
                 "customer_name": order.customer_name,
                 "customer_phone": order.customer_phone,
                 "customer_address": order.customer_address,
@@ -621,8 +692,11 @@ async def create_order(order: OrderRequest, request: Request, customer=Depends(r
             rows_for_this_line = []
             for _ in range(cart_item.qty):
                 row = dict(row_template)
-                row["delivery_fee"] = delivery_fee_remaining
-                delivery_fee_remaining = 0.0
+                if row_mode == MODE_SELF_SHIP:
+                    row["delivery_fee"] = 0.0     # the shop delivers; never carries the fee
+                else:
+                    row["delivery_fee"] = delivery_fee_remaining
+                    delivery_fee_remaining = 0.0
                 rows_for_this_line.append(row)
 
             try:
@@ -814,6 +888,39 @@ class ReviewRequest(BaseModel):
 # Statuses past which an order can no longer be cancelled by the customer.
 NON_CANCELLABLE_STATUSES = {"shipped", "delivered", "cancelled", "refunded"}
 
+# Courier fields a customer must not see on a self-shipped order: no courier is
+# involved, so there is nothing to track through one.
+_COURIER_FIELDS = ("courier_name", "tracking_id", "shipping_status", "nimbuspost_awb")
+
+
+def _customer_view(order: dict) -> dict:
+    """Customer-facing shape of an order row. delivery_mode is internal; for a
+    self-shipped order the courier tracking fields are blanked and `self_ship`
+    tells the page not to show any tracking UI."""
+    out = {k: v for k, v in order.items() if k != "delivery_mode"}
+    if order_is_self_ship(order):
+        for f in _COURIER_FIELDS:
+            if f in out:
+                out[f] = None
+        out["self_ship"] = True
+    else:
+        out["self_ship"] = False
+    return out
+
+
+def _shop_may_see_customer(order: dict) -> bool:
+    """The ONE place that decides whether a shopkeeper sees a customer's name,
+    phone and address. Only on that shop's own self-shipped orders (the caller
+    has already filtered to the shop's own rows), and not for orders that are
+    cancelled/refunded or an online payment that never completed."""
+    if not order_is_self_ship(order):
+        return False
+    if order.get("status") in ("cancelled", "refunded"):
+        return False
+    if order.get("payment_type") == "cashfree" and order.get("payment_status") != "verified":
+        return False
+    return True
+
 
 @router.get("/mine")
 async def my_orders(checkout_group_id: str | None = None, customer=Depends(require_customer)):
@@ -843,7 +950,7 @@ async def my_orders(checkout_group_id: str | None = None, customer=Depends(requi
             supabase_admin.table("orders")
             .select("id,product_name,product_image,size,color,our_price,delivery_fee,"
                     "payment_type,payment_status,status,checkout_group_id,created_at,"
-                    "courier_name,tracking_id,shipping_status,nimbuspost_awb")
+                    "courier_name,tracking_id,shipping_status,nimbuspost_awb,delivery_mode")
             .eq("user_id", customer["sub"])
         )
         if checkout_group_id:
@@ -853,7 +960,7 @@ async def my_orders(checkout_group_id: str | None = None, customer=Depends(requi
         logger.error(f"Failed to fetch orders for customer {customer['sub']}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to fetch orders")
 
-    return {"orders": res.data or []}
+    return {"orders": [_customer_view(o) for o in (res.data or [])]}
 
 
 @router.get("/{order_id}")
@@ -869,13 +976,14 @@ async def my_order_detail(order_id: str, customer=Depends(require_customer)):
                 "id,product_id,product_name,product_image,size,color,our_price,delivery_fee,"
                 "payment_type,payment_status,status,refund_status,checkout_group_id,created_at,"
                 "customer_name,customer_phone,customer_address,customer_city,customer_pincode,"
-                "courier_name,tracking_id,shipping_status,nimbuspost_awb"
+                "courier_name,tracking_id,shipping_status,nimbuspost_awb,delivery_mode"
             )
             .eq("id", order_id).eq("user_id", customer["sub"]).single()
         )
         order = res.data
         if not order:
             raise HTTPException(status_code=404, detail="Order not found")
+        order = _customer_view(order)
 
         # Whether "Write a Review" should be offered, and whether this order
         # already has one — checked here so the page doesn't need a second
@@ -1038,6 +1146,8 @@ async def admin_list_orders(
             # column exists — defaulted here only for rows created before
             # the migration ran.
             o.setdefault("packing_status", "unpacked")
+            # Drives the "Self-shipped" tag and hides the pickup / label prompts.
+            o["self_ship"] = order_is_self_ship(o)
 
         return orders
     except Exception as e:
@@ -1382,17 +1492,108 @@ async def shopkeeper_list_orders(status: str | None = None, shopkeeper=Depends(r
     try:
         q = (
             supabase_admin.table("orders")
-            .select("id,product_name,product_image,size,color,shopkeeper_price,payment_type,payment_status,status,tracking_id,courier_name,package_pdf_status,packing_status,created_at")
+            .select("id,product_name,product_image,size,color,shopkeeper_price,payment_type,payment_status,status,tracking_id,courier_name,package_pdf_status,packing_status,created_at,"
+                    "delivery_mode,customer_name,customer_phone,customer_address,customer_city,customer_pincode")
             .eq("shopkeeper_id", shopkeeper["shopkeeper_id"])
             .order("created_at", desc=True)
         )
         if status:
             q = q.eq("status", status)
         res = await run_query(q)
-        return res.data or []
+
+        # Customer details are a deliberate, narrow exception: only this shop's
+        # OWN self-shipped orders (see _shop_may_see_customer). On every other
+        # order those columns are removed here, before anything leaves the server.
+        rows = []
+        for o in (res.data or []):
+            row = {k: v for k, v in o.items() if not k.startswith("customer_") and k != "delivery_mode"}
+            row["self_ship"] = order_is_self_ship(o)
+            if _shop_may_see_customer(o):
+                row["customer"] = {
+                    "name": o.get("customer_name"),
+                    "phone": o.get("customer_phone"),
+                    "address": o.get("customer_address"),
+                    "city": o.get("customer_city"),
+                    "pincode": o.get("customer_pincode"),
+                }
+            row["can_ship"] = bool(row["self_ship"] and o.get("status") in ("confirmed", "shipped"))
+            rows.append(row)
+        return rows
     except Exception as e:
         logger.error(f"Shopkeeper: list orders failed: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to fetch orders")
+
+
+@router.put("/shopkeeper/{order_id}/self-ship-status")
+async def shopkeeper_self_ship_status(order_id: str, update: SelfShipStatusUpdate, shopkeeper=Depends(require_shopkeeper)):
+    """
+    Lets a shop update the delivery status of ITS OWN self-shipped orders
+    (shipped / delivered + a tracking note). Refused for any order that is not
+    this shop's own, or whose delivery_mode is not self_ship (Clovical delivers
+    those). The order must already be confirmed (COD orders are confirmed by
+    admin; online-paid orders confirm automatically on payment), so an unpaid
+    or unconfirmed order can never be shipped from here.
+    """
+    try:
+        cur = await run_query(
+            supabase_admin.table("orders")
+            .select("id,status,payment_type,payment_status,delivery_mode,user_id,product_id,product_name,customer_name,customer_phone,tracking_id")
+            .eq("id", order_id).eq("shopkeeper_id", shopkeeper["shopkeeper_id"]).single()
+        )
+        order = cur.data
+        if not order:
+            raise HTTPException(status_code=404, detail="Order not found")
+        if not order_is_self_ship(order):
+            raise HTTPException(status_code=403, detail="Clovical delivers this order, so its status is managed by Clovical.")
+
+        current = order.get("status")
+        if current == "pending":
+            raise HTTPException(status_code=400, detail="This order is waiting for Clovical to confirm it. You can ship it once it is confirmed.")
+        if current not in ("confirmed", "shipped"):
+            raise HTTPException(status_code=400, detail=f"This order is {current}, so its status can't be changed.")
+        if current == "shipped" and update.status == "shipped" and update.tracking_note is None:
+            return {"success": True, "status": current}
+
+        updates = {"status": update.status}
+        note = (update.tracking_note or "").strip()
+        if update.tracking_note is not None:
+            updates["tracking_id"] = note or None
+
+        await run_query(supabase_admin.table("orders").update(updates).eq("id", order_id))
+        logger.info(f"Self-ship order {order_id}: {current} -> {update.status} by shopkeeper {shopkeeper['shopkeeper_id']}")
+
+        await cache_delete("admin:dashboard")
+        await cache_delete("analytics:overview")
+        await cache_delete("orders:recent")
+
+        # Same customer notifications the admin flow sends on a real status change.
+        if update.status != current:
+            copy = {
+                "shipped":   ("Order shipped 🚚", "Your order for {product} has shipped{note}."),
+                "delivered": ("Order delivered 📦", "Your order for {product} has been delivered. We hope you love it!"),
+            }
+            title, tmpl = copy[update.status]
+            message = tmpl.format(
+                product=order.get("product_name") or "your item",
+                note=f" ({note})" if update.status == "shipped" and note else "",
+            )
+            _fire_and_forget(
+                notify_customer(order.get("user_id"), f"order_{update.status}", title, message,
+                                link="/my-orders", order_id=order_id, product_id=order.get("product_id")),
+                f"customer order_{update.status} notification for {order_id}",
+            )
+            _fire_and_forget(
+                send_order_sms(order["customer_phone"], f"order_{update.status}",
+                               {"var1": order.get("customer_name", ""), "var2": order.get("product_name", ""),
+                                "var3": note or order_id[:8]}),
+                f"order_{update.status} SMS for {order_id}",
+            )
+        return {"success": True, "status": update.status, "tracking_note": updates.get("tracking_id", order.get("tracking_id"))}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Self-ship status update failed for order {order_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to update order")
 
 
 @router.put("/shopkeeper/{order_id}/packing-status")

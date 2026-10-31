@@ -1,12 +1,15 @@
 """
 Microsite subscription plans — ONE place for plan rules.
 
-  plan       monthly   customer can order?   who delivers?            platform fee
-  ---------  --------  --------------------  -----------------------  ------------
-  showcase   Rs 1000   NO (details only)     -                        -
-  self_ship  Rs 1500   yes                   the shop itself          Rs 50/checkout
-  full       Rs 2000   yes                   Clovical (Nimbuspost)    Rs 50/checkout
-  NULL       -         yes (legacy shops)    Clovical (Nimbuspost)    none, margin model
+  plan       monthly   customer can order?   who delivers?
+  ---------  --------  --------------------  -----------------------
+  showcase   Rs 1000   NO (details only)     -
+  self_ship  Rs 1500   yes                   the shop itself
+  full       Rs 2000   yes                   Clovical (Nimbuspost)
+  NULL       -         yes (legacy shops)    Clovical (Nimbuspost)
+
+There is NO platform fee and NO price logic here: the customer-facing price is
+always products.our_price, set by admin.
 
 `microsites.plan` is NULL for every microsite created before plans existed.
 NULL = legacy = today's behaviour exactly. A shopkeeper with no microsite is
@@ -24,6 +27,7 @@ calls — clears it. Nothing else needs to remember to invalidate it.
 """
 
 import logging
+import uuid
 from typing import Optional
 
 from utils.db import supabase_admin, run_query
@@ -31,9 +35,7 @@ from utils.cache import two_layer_get, two_layer_set
 
 logger = logging.getLogger(__name__)
 
-# ─── Config (the ONLY place these numbers live) ────────────────────────────
-PLATFORM_FEE = 50.0          # flat, per checkout, self_ship + full only
-
+# ─── Config ────────────────────────────────────────────────────────────────
 PLAN_SHOWCASE = "showcase"
 PLAN_SELF_SHIP = "self_ship"
 PLAN_FULL = "full"
@@ -61,17 +63,30 @@ def can_order(plan: Optional[str]) -> bool:
     return plan != PLAN_SHOWCASE
 
 
-def charges_platform_fee(plan: Optional[str]) -> bool:
-    return plan in (PLAN_SELF_SHIP, PLAN_FULL)
-
-
-def uses_shop_price(plan: Optional[str]) -> bool:
-    """Customer pays the shopkeeper's price (no margin) on these plans."""
-    return plan in (PLAN_SELF_SHIP, PLAN_FULL)
-
-
 def shop_ships_itself(plan: Optional[str]) -> bool:
     return plan == PLAN_SELF_SHIP
+
+
+# orders.delivery_mode — stamped ONCE at order creation (see routers/orders.py)
+# and the only thing used for orders that already exist.
+MODE_SELF_SHIP = "self_ship"
+MODE_FULL = "full"
+MODE_LEGACY = "legacy"
+
+
+def delivery_mode_for_plan(plan: Optional[str]) -> str:
+    """The value to stamp on a NEW order. showcase never reaches this point
+    (create_order rejects it first)."""
+    if plan == PLAN_SELF_SHIP:
+        return MODE_SELF_SHIP
+    if plan == PLAN_FULL:
+        return MODE_FULL
+    return MODE_LEGACY
+
+
+def order_is_self_ship(order: dict) -> bool:
+    """For an EXISTING order row. NULL / missing delivery_mode = legacy."""
+    return (order or {}).get("delivery_mode") == MODE_SELF_SHIP
 
 
 def _norm_id(value) -> Optional[str]:
@@ -139,6 +154,15 @@ async def get_showcase_shopkeeper_ids() -> list:
     return sorted(int(k) for k, v in plan_map.items() if v == PLAN_SHOWCASE)
 
 
+async def get_showcase_shopkeeper_ids_safe() -> list:
+    """For BROWSE pages only: if the plan lookup fails, show everything rather
+    than break browsing. (Ordering never uses this — it fails closed.)"""
+    try:
+        return await get_showcase_shopkeeper_ids()
+    except Exception:
+        return []
+
+
 # ─── Shop details for the showcase notice box ──────────────────────────────
 
 async def get_shop_locations(shopkeeper_id) -> list:
@@ -177,49 +201,6 @@ async def get_shop_locations(shopkeeper_id) -> list:
     return out
 
 
-# ─── Pricing: our_price = shopkeeper_price on self_ship / full ─────────────
-
-async def price_for_new_or_edited_product(shopkeeper_id, our_price, shopkeeper_price):
-    """Returns the our_price to STORE. On self_ship/full shops it is the
-    shopkeeper's price (no margin); everywhere else it is unchanged."""
-    plan = await get_shopkeeper_plan(shopkeeper_id)
-    if uses_shop_price(plan) and shopkeeper_price is not None:
-        return shopkeeper_price
-    return our_price
-
-
-async def sync_prices_for_microsite(microsite_id: str) -> int:
-    """One-time-per-assignment sync, called after an admin creates/edits a
-    microsite or adds/edits a location: every product of every shopkeeper linked
-    to this microsite whose effective plan is self_ship/full gets
-    our_price = shopkeeper_price. Returns the number of products changed.
-    Must be called AFTER invalidate_microsite_cache() so the plan map is fresh."""
-    loc_res = await run_query(
-        supabase_admin.table("microsite_locations").select("shopkeeper_id").eq("microsite_id", microsite_id)
-    )
-    changed = 0
-    seen = set()
-    for loc in (loc_res.data or []):
-        sk = _norm_id(loc.get("shopkeeper_id"))
-        if sk is None or sk in seen:
-            continue
-        seen.add(sk)
-        if not uses_shop_price(await get_shopkeeper_plan(sk)):
-            continue
-        prod_res = await run_query(
-            supabase_admin.table("products").select("id,our_price,shopkeeper_price").eq("shopkeeper_id", int(sk))
-        )
-        for p in (prod_res.data or []):
-            sp = p.get("shopkeeper_price")
-            if sp is None or p.get("our_price") == sp:
-                continue
-            await run_query(supabase_admin.table("products").update({"our_price": sp}).eq("id", p["id"]))
-            changed += 1
-    if changed:
-        logger.info(f"Plan price sync: {changed} product(s) set to shopkeeper price for microsite {microsite_id}")
-    return changed
-
-
 # ─── Cart / order-time lookups ─────────────────────────────────────────────
 
 async def plans_for_products(product_ids: list) -> dict:
@@ -241,3 +222,25 @@ async def plans_for_products(product_ids: list) -> dict:
             "name": p.get("name"),
         }
     return out
+
+
+def _valid_uuids(values) -> list:
+    out = []
+    for v in values or []:
+        try:
+            out.append(str(uuid.UUID(str(v))))
+        except (ValueError, AttributeError, TypeError):
+            continue
+    return list(dict.fromkeys(out))
+
+
+async def orderability(product_ids: list) -> dict:
+    """{product_id: {"can_order": bool, "ships_itself": bool}} for the given
+    product ids. Unknown / malformed ids are simply absent. Used by the public
+    cart/checkout/wishlist check and by the cart sync strip."""
+    ids = _valid_uuids(product_ids)
+    info = await plans_for_products(ids)
+    return {
+        pid: {"can_order": can_order(v["plan"]), "ships_itself": shop_ships_itself(v["plan"])}
+        for pid, v in info.items()
+    }

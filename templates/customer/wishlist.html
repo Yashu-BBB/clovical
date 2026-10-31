@@ -109,6 +109,12 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
   <div id="toast-container"></div>
   <script src="/static/js/shared.js?v={{ ASSET_V }}"></script>
   <script>
+    // product id -> can_order, from /api/products/orderability. Items from
+    // showcase shops can be viewed but never moved to the cart. Unknown ids
+    // (check not back yet / failed) are treated as orderable here; the server
+    // still refuses them at checkout.
+    let orderable = {};
+
     function renderWishlist() {
       const items = Wishlist.get();
       const grid = document.getElementById("wishlist-grid");
@@ -127,7 +133,9 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
           <div class="product-img-wrap">
             <img src="${item.image || '/static/images/placeholder.svg'}" alt="${item.name}" onclick="window.location='/product/${item.id}'" style="cursor:pointer" loading="lazy">
             <div class="product-card-overlay" style="opacity:1">
-              <button class="btn btn-primary btn-sm" onclick="moveToCart('${item.id}')">Move to Cart</button>
+              ${(orderable[String(item.id).toLowerCase()] === false)
+                ? `<button class="btn btn-outline btn-sm" onclick="window.location='/product/${item.id}'">View Details</button>`
+                : `<button class="btn btn-primary btn-sm" onclick="moveToCart('${item.id}')">Move to Cart</button>`}
             </div>
           </div>
           <div class="product-card-body">
@@ -146,6 +154,12 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
     async function moveToCart(id) {
       try {
         const product = await apiFetch(`/api/products/${id}`);
+        if (product.can_order === false) {
+          showToast("This shop's products can't be ordered online. Please visit the shop.", "error");
+          orderable[String(id).toLowerCase()] = false;
+          renderWishlist();
+          return;
+        }
         const sizes = Array.isArray(product.sizes) ? product.sizes : JSON.parse(product.sizes || "[]");
         const colors = Array.isArray(product.colors) ? product.colors : JSON.parse(product.colors || "[]");
         Cart.add(product, sizes[0] || "One Size", colors[0] || "Default");
@@ -162,7 +176,20 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
       showToast("Removed", "warning");
     }
 
+    async function checkOrderable() {
+      const ids = Wishlist.get().map(i => i.id).slice(0, 50);
+      if (!ids.length) return;
+      try {
+        const res = await apiFetch("/api/products/orderability", { method: "POST", body: JSON.stringify({ ids }) });
+        const flags = (res && res.items) || {};
+        orderable = {};
+        Object.keys(flags).forEach(k => { orderable[k.toLowerCase()] = flags[k].can_order; });
+        renderWishlist();
+      } catch (e) { /* leave the default buttons; the server still enforces */ }
+    }
+
     renderWishlist();
+    checkOrderable();
   </script>
 </body>
 </html>

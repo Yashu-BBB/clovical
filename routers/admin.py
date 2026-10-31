@@ -91,6 +91,9 @@ async def dashboard_data(request: Request, admin=Depends(require_admin)):
         pending_shipments_res = await run_query(
             supabase_admin.table("orders").select("id", count="exact")
             .eq("status", "confirmed").is_("nimbuspost_awb", "null")
+            # Self-shipped orders are never booked with a courier, so they are
+            # not "pending shipments" for admin. NULL = legacy, still counted.
+            .or_("delivery_mode.is.null,delivery_mode.neq.self_ship")
         )
         pending_shipments = pending_shipments_res.count or 0
 
@@ -282,6 +285,9 @@ async def ship_order(order_id: str, admin=Depends(require_admin)):
         order = res.data
         if not order:
             raise HTTPException(status_code=404, detail="Order not found")
+
+        if order.get("delivery_mode") == "self_ship":
+            raise HTTPException(status_code=400, detail="This order is shipped by the shop itself — no courier shipment is booked for it")
 
         if order.get("nimbuspost_awb"):
             raise HTTPException(status_code=400, detail="Shipment already created for this order")

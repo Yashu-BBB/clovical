@@ -413,16 +413,34 @@
       font-size: 2rem;
       font-weight: 700;
       color: #0A0A0A;
-      margin-bottom: 8px;
+      margin-bottom: 28px;
     }
 
-    .product-code {
-      font-size: 0.75rem;
-      letter-spacing: 0.1em;
-      color: var(--muted-2);
-      margin-bottom: 28px;
-      text-transform: uppercase;
+    /* Shown instead of the buy buttons for showcase-plan shops */
+    .showcase-box {
+      border: 1px solid var(--border, #E5E5E5);
+      border-radius: 12px;
+      padding: 18px 20px;
+      margin-bottom: 24px;
+      background: #FAFAF7;
     }
+    .showcase-notice {
+      font-weight: 600;
+      font-size: 0.95rem;
+      color: #0A0A0A;
+      line-height: 1.5;
+    }
+    .showcase-shop {
+      margin-top: 14px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border, #E5E5E5);
+      font-size: 0.88rem;
+      line-height: 1.6;
+      color: var(--muted);
+    }
+    .showcase-shop:first-of-type { margin-top: 14px; }
+    .showcase-shop strong { color: #0A0A0A; font-size: 0.95rem; }
+    .showcase-shop a { color: #0A0A0A; font-weight: 600; text-decoration: underline; }
 
     .product-desc {
       font-size: 0.88rem;
@@ -777,7 +795,6 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
         <div class="product-cat-label" id="category-label"></div>
         <h1 class="product-name" id="product-name"></h1>
         <div class="product-price" id="product-price"></div>
-        <div class="product-code" id="product-code"></div>
         <p class="product-desc" id="product-desc"></p>
 
         <!-- Size -->
@@ -796,7 +813,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
         </div>
 
         <!-- Actions -->
-        <div class="actions-row">
+        <div class="actions-row" id="actions-row">
           <button class="btn btn-primary btn-lg" style="flex:1" onclick="addToCart()">
             Add to Cart
           </button>
@@ -805,8 +822,14 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
           </button>
         </div>
 
+        <!-- Showcase shops: shown instead of the buttons above (filled by JS) -->
+        <div class="showcase-box" id="showcase-box" style="display:none">
+          <div class="showcase-notice">This shop's products can't be ordered online. Please visit the shop.</div>
+          <div id="showcase-shops"></div>
+        </div>
+
         <!-- Info Tiles -->
-        <div class="info-tiles">
+        <div class="info-tiles" id="info-tiles">
           <div class="info-tile">
             <div class="info-tile-icon">
               <svg viewBox="0 0 24 24"><rect x="1" y="3" width="15" height="13"/><path d="M16 8h4l3 3v5h-7V8z"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg>
@@ -1117,7 +1140,6 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
         } else {
           priceEl.innerHTML = `<span class="detail-price-current">${formatPrice(product.our_price)}</span>`;
         }
-        document.getElementById("product-code").textContent = `Ref: ${product.shopkeeper_code}`;
         document.getElementById("product-desc").textContent = product.description || "";
 
         if (product.category) {
@@ -1129,6 +1151,8 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
           badge.textContent = "Out of Stock";
           badge.className = "badge badge-danger";
         }
+
+        if (product.can_order === false) applyShowcaseMode();
 
         // Size Guide button
         let sizeChart = product.size_chart;
@@ -1237,7 +1261,36 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
       return true;
     }
 
+    // Showcase-plan shop: details only. The buy buttons and the delivery/order
+    // tiles go away; the shop's own name and location details take their place.
+    // (The server also refuses these items at checkout and in cart sync.)
+    function applyShowcaseMode() {
+      document.getElementById("actions-row").style.display = "none";
+      document.getElementById("info-tiles").style.display = "none";
+      const sizeLabel = document.querySelector("#size-section .selector-label span");
+      if (sizeLabel) sizeLabel.textContent = "Available Sizes";
+      const colorLabel = document.querySelector("#color-section .selector-label");
+      if (colorLabel) colorLabel.textContent = "Available Colours";
+
+      const safeUrl = (u) => (typeof u === "string" && /^https?:\/\//i.test(u.trim())) ? u.trim() : "";
+      const shops = (product.shop_locations || []).map(l => {
+        const name = l.brand_name || l.location_name || "";
+        const place = l.brand_name && l.location_name ? l.location_name : "";
+        const maps = safeUrl(l.maps_url);
+        return `<div class="showcase-shop">
+          ${name ? `<strong>${escapeHtml(name)}</strong>` : ""}
+          ${place ? `<div>${escapeHtml(place)}</div>` : ""}
+          ${l.address_text ? `<div>${escapeHtml(l.address_text)}</div>` : ""}
+          ${l.contact_info ? `<div>${escapeHtml(l.contact_info)}</div>` : ""}
+          ${maps ? `<div><a href="${escapeHtml(maps)}" target="_blank" rel="noopener noreferrer">View on Google Maps</a></div>` : ""}
+        </div>`;
+      }).join("");
+      document.getElementById("showcase-shops").innerHTML = shops;
+      document.getElementById("showcase-box").style.display = "block";
+    }
+
     function addToCart() {
+      if (product && product.can_order === false) { showToast("This shop's products can't be ordered online", "error"); return; }
       const sizes = Array.isArray(product?.sizes) ? product.sizes : JSON.parse(product?.sizes || "[]");
       const colors = Array.isArray(product?.colors) ? product.colors : JSON.parse(product?.colors || "[]");
       if (sizes.length > 1 && !selectedSize) { showToast("Please select a size", "error"); return; }
@@ -1250,6 +1303,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
     }
 
     function buyNow() {
+      if (product && product.can_order === false) { showToast("This shop's products can't be ordered online", "error"); return; }
       const sizes = Array.isArray(product?.sizes) ? product.sizes : JSON.parse(product?.sizes || "[]");
       const colors = Array.isArray(product?.colors) ? product.colors : JSON.parse(product?.colors || "[]");
       if (sizes.length > 1 && !selectedSize) { showToast("Please select a size", "error"); return; }

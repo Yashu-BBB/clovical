@@ -29,7 +29,8 @@ from typing import Optional
 
 from utils.db import supabase_admin, run_query
 from utils.cache import (
-    cache_get, cache_set, two_layer_get, two_layer_set, two_layer_clear_pattern,
+    cache_get, cache_set, cache_clear_pattern, mem_clear_pattern,
+    two_layer_get, two_layer_set, two_layer_clear_pattern,
 )
 
 logger = logging.getLogger(__name__)
@@ -355,8 +356,16 @@ async def get_page_data(subdomain: str) -> Optional[dict]:
 
 
 async def invalidate_microsite_cache() -> None:
-    """Call after ANY admin write to microsites / microsite_locations."""
+    """Call after ANY admin write to microsites / microsite_locations.
+
+    Clears the shop page cache AND the plan caches (utils/plans.py keeps its
+    plan map under "microsites:*"). It also clears the storefront product
+    caches, because which products are listed on browse/search/home and the
+    can_order flag on the product page both depend on a shop's plan."""
     await two_layer_clear_pattern(CACHE_PATTERN)
+    await cache_clear_pattern("products:*")
+    await two_layer_clear_pattern("products:filter-options:*")
+    mem_clear_pattern("product:")
 
 
 # ═══════════════════════════════════════════════════════════════════════════

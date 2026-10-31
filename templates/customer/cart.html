@@ -332,6 +332,9 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
       <a href="/products" class="btn btn-primary btn-lg">Explore Collection</a>
     </div>
 
+    <!-- Shown when some items belong to a shop whose products can't be ordered online -->
+    <div id="unorderable-alert" style="display:none;margin-bottom:20px;padding:14px 18px;border:1px solid #E5B4B4;background:#FDF3F3;color:#8A2B2B;border-radius:10px;font-size:0.88rem;line-height:1.6"></div>
+
     <!-- Cart Layout -->
     <div id="cart-content" class="cart-layout">
       <!-- Items -->
@@ -348,7 +351,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
           <span class="summary-total-label">Total</span>
           <span class="summary-total-price" id="total-price"></span>
         </div>
-        <a href="/checkout" class="btn btn-primary btn-block btn-lg">
+        <a href="/checkout" id="checkout-btn" class="btn btn-primary btn-block btn-lg">
           Proceed to Checkout
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
         </a>
@@ -379,10 +382,58 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
   <div id="toast-container"></div>
   <script src="/static/js/shared.js?v={{ ASSET_V }}"></script>
   <script>
+    // product id (lowercase) -> true when that product CAN'T be ordered online
+    // (its shop is on the showcase plan). Filled by checkCart(); the server
+    // enforces the same rule at checkout, so this is just a clear heads-up.
+    let blocked = {};
+    let removedNames = [];   // items the server already removed from the cart
+
+    function isBlocked(item) { return blocked[String(item.id).toLowerCase()] === true; }
+
+    function renderAlert() {
+      const el = document.getElementById("unorderable-alert");
+      const names = Cart.get().filter(isBlocked).map(i => i.name);
+      const parts = [];
+      if (names.length) {
+        parts.push(`<strong>${[...new Set(names)].map(escapeHtml).join(", ")}</strong> can't be ordered online. Please visit the shop. Remove ${names.length === 1 ? "it" : "them"} to continue to checkout. <button type="button" onclick="removeUnorderable()" style="margin-left:6px;background:none;border:none;color:inherit;text-decoration:underline;cursor:pointer;font:inherit">Remove now</button>`);
+      }
+      if (removedNames.length) {
+        parts.push(`<strong>${[...new Set(removedNames)].map(escapeHtml).join(", ")}</strong> can't be ordered online, so ${removedNames.length === 1 ? "it was" : "they were"} removed from your cart. Please visit the shop.`);
+      }
+      el.innerHTML = parts.join("<br>");
+      el.style.display = parts.length ? "block" : "none";
+      const btn = document.getElementById("checkout-btn");
+      if (btn) { btn.style.opacity = names.length ? "0.5" : ""; btn.style.pointerEvents = names.length ? "none" : ""; }
+    }
+
+    function removeUnorderable() {
+      const kept = Cart.get().filter(i => !isBlocked(i));
+      removedNames = removedNames.concat(Cart.get().filter(isBlocked).map(i => i.name));
+      Cart.save(kept);
+      renderCart();
+    }
+
+    async function checkCart() {
+      const ids = [...new Set(Cart.get().map(i => i.id))].slice(0, 50);
+      if (!ids.length) return;
+      try {
+        const res = await apiFetch("/api/products/orderability", { method: "POST", body: JSON.stringify({ ids }) });
+        blocked = {};
+        Object.entries((res && res.items) || {}).forEach(([k, v]) => { if (!v.can_order) blocked[k.toLowerCase()] = true; });
+        renderCart();
+      } catch (e) { /* the server still refuses these items at checkout */ }
+    }
+
+    window.addEventListener("cart-items-removed", (e) => {
+      removedNames = removedNames.concat(((e.detail && e.detail.items) || []).map(i => i.name));
+      renderCart();
+    });
+
     function renderCart() {
       const items = Cart.get();
       const cartContent = document.getElementById("cart-content");
       const emptyCart = document.getElementById("empty-cart");
+      renderAlert();
 
       if (!items.length) {
         cartContent.style.display = "none";
@@ -398,6 +449,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
           <div class="cart-item-info">
             <div class="cart-item-name">${item.name}</div>
             <div class="cart-item-meta">Size: ${item.size} &middot; Colour: ${item.color}</div>
+            ${isBlocked(item) ? `<div style="color:#8A2B2B;font-size:0.78rem;font-weight:600;margin-top:4px">Can't be ordered online — please visit the shop</div>` : ""}
             <div class="qty-row">
               <div class="qty-ctrl">
                 <button class="qty-btn" onclick="changeQty(${idx}, -1)">−</button>
@@ -435,6 +487,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
     }
 
     renderCart();
+    checkCart();
   </script>
 </body>
 </html>

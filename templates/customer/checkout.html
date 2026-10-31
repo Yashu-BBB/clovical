@@ -692,6 +692,9 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
           <div class="form-error" id="err-pincode"></div>
         </div>
 
+        <!-- Items that can't be ordered online (showcase-plan shops) -->
+        <div id="unorderable-alert" style="display:none;margin-bottom:16px;padding:14px 18px;border:1px solid #E5B4B4;background:#FDF3F3;color:#8A2B2B;border-radius:10px;font-size:0.88rem;line-height:1.6"></div>
+
         <!-- Delivery Fee Notice -->
         <div class="delivery-fee-notice" id="delivery-fee-notice" style="display:none">
           <div>
@@ -773,6 +776,44 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
     function calcItemCountSurcharge(itemCount) {
       if (itemCount <= 1) return 0;
       return ITEM_SURCHARGE_FOR_SECOND_ITEM + ITEM_SURCHARGE_PER_EXTRA_ITEM * (itemCount - 2);
+    }
+    // product id (lowercase) -> { can_order, ships_itself } from
+    // /api/products/orderability. Display only: the backend recomputes the real
+    // fee and refuses showcase items on its own. Unknown ids default to a normal
+    // item (delivered by clovical, orderable).
+    let planFlags = {};
+    function flagFor(item) { return planFlags[String(item.id).toLowerCase()] || { can_order: true, ships_itself: false }; }
+    function unorderableItems() { return Cart.get().filter(i => !flagFor(i).can_order); }
+    // Units that clovical delivers (everything except self-shipped shops' items)
+    function chargeableUnits() {
+      return Cart.get().reduce((n, i) => n + (flagFor(i).ships_itself ? 0 : (i.qty || 1)), 0);
+    }
+    // Mirrors create_order(): no fee at all when every item ships from its shop;
+    // otherwise base + item surcharge (chargeable units only) + COD surcharge.
+    function computeDeliveryFee() {
+      const units = chargeableUnits();
+      if (units === 0) return 0;
+      return deliveryFee + calcItemCountSurcharge(units) + (selectedPaymentMethod === "cod" ? COD_SURCHARGE : 0);
+    }
+
+    async function loadPlanFlags() {
+      const ids = [...new Set(Cart.get().map(i => i.id))].slice(0, 50);
+      if (!ids.length) return;
+      try {
+        const res = await apiFetch("/api/products/orderability", { method: "POST", body: JSON.stringify({ ids }) });
+        planFlags = {};
+        Object.entries((res && res.items) || {}).forEach(([k, v]) => { planFlags[k.toLowerCase()] = v; });
+      } catch (e) { /* keep defaults; the server enforces */ }
+      renderSummary();
+    }
+
+    function renderUnorderableAlert() {
+      const el = document.getElementById("unorderable-alert");
+      const bad = unorderableItems();
+      if (!bad.length) { el.style.display = "none"; el.innerHTML = ""; return; }
+      const names = [...new Set(bad.map(i => i.name))].map(escapeHtml).join(", ");
+      el.innerHTML = `<strong>${names}</strong> can't be ordered online. This shop's products can only be bought by visiting the shop. Please remove ${bad.length === 1 ? "it" : "them"} from your cart to place your order. <a href="/cart" style="color:inherit;text-decoration:underline;font-weight:600">Go to cart</a>`;
+      el.style.display = "block";
     }
     let selectedPaymentMethod = null;   // "cod" | "cashfree"
     let currentCustomer = null;         // { id, phone, email }
@@ -877,6 +918,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
       renderCustomerStatusBar();
       renderOrderTurnstile();
       loadDeliveryFee();
+      loadPlanFlags();
       renderSummary();
 
       // ─── GA4: begin_checkout ────────────────────────────────────────
@@ -1103,6 +1145,8 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
             <div class="order-item-name">${item.name}</div>
             <div class="order-item-meta">
               ${item.size} · ${item.color} · Qty ${item.qty || 1}
+              ${flagFor(item).ships_itself ? `<br><span style="color:var(--muted);font-size:0.72rem">Delivered by the shop</span>` : ""}
+              ${!flagFor(item).can_order ? `<br><span style="color:#8A2B2B;font-size:0.72rem;font-weight:600">Can't be ordered online</span>` : ""}
             </div>
           </div>
           <div class="order-item-price">${formatPrice(item.price * (item.qty || 1))}</div>
@@ -1110,15 +1154,16 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
       `).join("");
 
       const subtotal = Cart.total();
-      const itemCount = Cart.count();
       // Delivery fee scales with total items in the cart (more weight for
       // the courier) and COD adds a further flat surcharge — both shown
       // here as soon as they apply, and both re-applied independently by
       // the backend when the order is actually created.
-      const itemSurcharge = calcItemCountSurcharge(itemCount);
-      const codExtra = selectedPaymentMethod === "cod" ? COD_SURCHARGE : 0;
-      const effectiveDeliveryFee = deliveryFee + itemSurcharge + codExtra;
+      // Items from shops that ship themselves carry no delivery fee and no
+      // COD surcharge; in a mixed cart only the other items are charged.
+      const effectiveDeliveryFee = computeDeliveryFee();
       const total = subtotal + effectiveDeliveryFee;
+      renderUnorderableAlert();
+      updateOrderButtonState();
 
       if (effectiveDeliveryFee > 0) {
         document.getElementById("summary-delivery-row").style.display = "flex";
@@ -1261,7 +1306,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
 
     function updateOrderButtonState() {
       const btn = document.getElementById("order-btn");
-      btn.disabled = !(turnstileOrderVerified && selectedPaymentMethod);
+      btn.disabled = !(turnstileOrderVerified && selectedPaymentMethod) || unorderableItems().length > 0;
     }
 
     // ═══════════════════════════════════════════════════════════════════
@@ -1280,6 +1325,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
 
       const items = Cart.get();
       if (!items.length) { showToast("Cart is empty", "error"); return; }
+      if (unorderableItems().length) { renderUnorderableAlert(); showToast("Some items can't be ordered online. Please remove them from your cart.", "error"); return; }
 
       const btn = document.getElementById("order-btn");
       const originalHtml = btn.innerHTML;
@@ -1340,7 +1386,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
           event: "purchase",
           ecommerce: {
             transaction_id: result.order_id,
-            value: Cart.total() + deliveryFee + calcItemCountSurcharge(Cart.count()) + COD_SURCHARGE,
+            value: Cart.total() + computeDeliveryFee(),
             currency: "INR",
             items: items.map(i => ({
               item_id: i.id,
@@ -1356,6 +1402,9 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
         setTimeout(() => { window.location = "/my-orders"; }, 1800);
       } catch (e) {
         showToast(e.message || "Failed to place order", "error");
+        // The server may have refused a showcase item the page didn't know
+        // about yet — refresh the flags so the error box names it.
+        loadPlanFlags();
 
         // Turnstile tokens are single-use — whether this failed because of
         // a captcha rejection or any other server error, the token we sent

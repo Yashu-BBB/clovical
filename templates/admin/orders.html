@@ -274,13 +274,16 @@ async function loadOrders() {
           ${o.refund_status && o.refund_status !== 'none' ? `<br><span class="badge badge-warning" style="margin-top:4px">${o.refund_status}</span>` : ''}
         </td>
         <td data-label="Shipping" style="font-size:0.75rem">
-          ${o.nimbuspost_awb
+          ${o.self_ship
+            ? `<span class="badge badge-gold" title="The shop delivers this order itself — no courier pickup to book">🏪 Self-shipped</span>
+               ${o.tracking_id ? `<br><span style="color:var(--muted)">Shop note: ${escapeHtml(o.tracking_id)}</span>` : ''}`
+            : `${o.nimbuspost_awb
             ? `<span class="badge badge-success">${o.shipping_status || 'created'}</span>`
             : (o.status === 'confirmed' ? '<span class="badge badge-warning">Not shipped</span>' : '<span style="color:var(--muted)">—</span>')}
           <br>
           ${o.package_pdf_status === 'ready'
             ? `<span class="badge badge-success label-badge" title="Package PDF is built — the shopkeeper can download it now">📦 Label attached</span>`
-            : `<span class="badge badge-warning label-badge" title="No package PDF yet — attach the NimbusPost label manually">⚠️ Label needed</span>`}
+            : `<span class="badge badge-warning label-badge" title="No package PDF yet — attach the NimbusPost label manually">⚠️ Label needed</span>`}`}
         </td>
         <td data-label="Packing" style="font-size:0.75rem">
           <span class="badge badge-${PACKING_COLORS[o.packing_status] || 'muted'}" title="Set by the shopkeeper — read-only here">${(o.packing_status || 'unpacked').replace(/^./, c => c.toUpperCase())}</span>
@@ -291,10 +294,10 @@ async function loadOrders() {
             <button class="btn btn-outline btn-sm" onclick='openUpdate(${escapeHtml(JSON.stringify(o))})'>Update</button>
             <button class="btn btn-outline btn-sm" onclick="downloadOrderPDF('${o.id}', this)">📄 PDF</button>
             ${o.package_pdf_status === 'ready' ? `<button class="btn btn-outline btn-sm" onclick="downloadPackagePDF('${o.id}', this)">📦 Package PDF</button>` : ''}
-            <button class="btn btn-outline btn-sm" onclick="openAttachLabel('${o.id}')" title="Upload a NimbusPost label PDF downloaded manually from their dashboard">
+            ${o.self_ship ? '' : `<button class="btn btn-outline btn-sm" onclick="openAttachLabel('${o.id}')" title="Upload a NimbusPost label PDF downloaded manually from their dashboard">
               ${o.package_pdf_status === 'ready' ? '🔁 Replace Label' : '📎 Attach Label'}
-            </button>
-            ${!o.nimbuspost_awb
+            </button>`}
+            ${(!o.nimbuspost_awb && !o.self_ship)
               ? (NIMBUSPOST_CONFIGURED
                   ? `<button class="btn btn-primary btn-sm" onclick="createShipment('${o.id}')">Create Shipment</button>`
                   : `<button class="btn btn-outline btn-sm" disabled title="NimbusPost not configured yet">Create Shipment</button>`)
