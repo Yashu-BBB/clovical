@@ -24,6 +24,20 @@ Caching: one small map {shopkeeper_id: plan} is kept in the two-layer cache
 under "microsites:plan_map" (60s). Because the key starts with "microsites:",
 utils.microsites.invalidate_microsite_cache() — which every admin write already
 calls — clears it. Nothing else needs to remember to invalidate it.
+
+PAYMENT MODE (second setting on a microsite, see the section near the bottom):
+
+  payment_mode      COD allowed?
+  ----------------  -------------------------------------------
+  prepaid_only      NO  (online payment only)
+  cod_and_prepaid   yes
+  NULL              yes (legacy shops, exactly as before)
+
+Resolved per shopkeeper through microsite_locations exactly like the plan, most
+restrictive wins (prepaid_only > cod_and_prepaid), and cached in its own small
+map under "microsites:payment_map" (also cleared by invalidate_microsite_cache).
+The payment setting only matters for plans that can be ordered: a showcase
+shop's items are refused before payment is even looked at.
 """
 
 import logging
@@ -244,3 +258,119 @@ async def orderability(product_ids: list) -> dict:
         pid: {"can_order": can_order(v["plan"]), "ships_itself": shop_ships_itself(v["plan"])}
         for pid, v in info.items()
     }
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Payment mode (prepaid-only shops)
+# ═══════════════════════════════════════════════════════════════════════════
+
+PAYMENT_PREPAID_ONLY = "prepaid_only"
+PAYMENT_COD_AND_PREPAID = "cod_and_prepaid"
+VALID_PAYMENT_MODES = (PAYMENT_PREPAID_ONLY, PAYMENT_COD_AND_PREPAID)
+
+PAYMENT_LABELS = {
+    PAYMENT_PREPAID_ONLY: "Prepaid only",
+    PAYMENT_COD_AND_PREPAID: "COD + Prepaid",
+}
+
+# lower = more restrictive
+_PAYMENT_RESTRICTIVENESS = {PAYMENT_PREPAID_ONLY: 0, PAYMENT_COD_AND_PREPAID: 1}
+
+PAYMENT_MAP_KEY = "microsites:payment_map"      # "microsites:" prefix => cleared by admin writes
+_PAYMENT_MAP_TTL = 60
+
+
+def allows_cod(payment_mode: Optional[str]) -> bool:
+    """NULL (legacy / no microsite) and cod_and_prepaid allow COD."""
+    return payment_mode != PAYMENT_PREPAID_ONLY
+
+
+async def _build_payment_map() -> dict:
+    ms_res = await run_query(
+        supabase_admin.table("microsites").select("id,payment_mode").not_.is_("payment_mode", "null")
+    )
+    mode_by_microsite = {
+        row["id"]: row["payment_mode"] for row in (ms_res.data or [])
+        if row.get("payment_mode") in VALID_PAYMENT_MODES
+    }
+    if not mode_by_microsite:
+        return {}
+    loc_res = await run_query(
+        supabase_admin.table("microsite_locations").select("microsite_id,shopkeeper_id")
+    )
+    out: dict = {}
+    for loc in (loc_res.data or []):
+        mode = mode_by_microsite.get(loc.get("microsite_id"))
+        sk = _norm_id(loc.get("shopkeeper_id"))
+        if not mode or sk is None:
+            continue
+        current = out.get(sk)
+        if current is None or _PAYMENT_RESTRICTIVENESS[mode] < _PAYMENT_RESTRICTIVENESS[current]:
+            out[sk] = mode
+    return out
+
+
+async def get_payment_map() -> dict:
+    """{ "12": "prepaid_only", "7": "cod_and_prepaid", ... } — shopkeepers whose
+    microsite(s) have no payment mode are absent (= legacy, COD allowed).
+    Raises if the lookup breaks; callers decide whether to fail closed."""
+    cached = await two_layer_get(PAYMENT_MAP_KEY)
+    if cached is not None:
+        return cached
+    try:
+        data = await _build_payment_map()
+    except Exception as e:
+        logger.error(f"Could not build payment map: {e}", exc_info=True)
+        raise
+    await two_layer_set(PAYMENT_MAP_KEY, data, redis_ttl=_PAYMENT_MAP_TTL, mem_ttl=_PAYMENT_MAP_TTL)
+    return data
+
+
+async def get_shopkeeper_payment_mode(shopkeeper_id) -> Optional[str]:
+    """'prepaid_only' | 'cod_and_prepaid' | None (no payment mode = legacy)."""
+    sk = _norm_id(shopkeeper_id)
+    if sk is None:
+        return None
+    return (await get_payment_map()).get(sk)
+
+
+async def payment_modes_for_info(info_by_product: dict) -> dict:
+    """{product_id: payment_mode_or_None}, given the result of
+    plans_for_products(). Adds NO products query — it only reads the cached
+    payment map (which is why create_order passes in what it already fetched)."""
+    payment_map = await get_payment_map()
+    out = {}
+    for pid, v in (info_by_product or {}).items():
+        sk = _norm_id((v or {}).get("shopkeeper_id"))
+        out[pid] = payment_map.get(sk) if sk is not None else None
+    return out
+
+
+async def orderability_with_payment(product_ids: list) -> dict:
+    """Same as orderability(), plus `prepaid_only`:
+        {product_id: {"can_order": bool, "ships_itself": bool, "prepaid_only": bool}}
+    One products query + the two cached maps. Used by POST /api/products/orderability.
+
+    prepaid_only is only ever True for items that can be ordered (a showcase
+    item is refused before payment matters). Display only: create_order
+    enforces the rule itself. If the payment lookup breaks, prepaid_only is
+    reported True for every item so the page hides COD — the same direction
+    create_order fails in (it refuses COD when it cannot verify)."""
+    ids = _valid_uuids(product_ids)
+    info = await plans_for_products(ids)
+    try:
+        modes = await payment_modes_for_info(info)
+        lookup_ok = True
+    except Exception as e:
+        logger.error(f"Payment lookup failed for orderability: {e}", exc_info=True)
+        modes, lookup_ok = {}, False
+    out = {}
+    for pid, v in info.items():
+        orderable = can_order(v["plan"])
+        prepaid = (not lookup_ok) or (modes.get(pid) == PAYMENT_PREPAID_ONLY)
+        out[pid] = {
+            "can_order": orderable,
+            "ships_itself": shop_ships_itself(v["plan"]),
+            "prepaid_only": bool(orderable and prepaid),
+        }
+    return out

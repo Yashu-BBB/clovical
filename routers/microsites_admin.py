@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 
 from utils.auth_utils import require_admin
 from utils import microsites as ms
-from utils.plans import VALID_PLANS
+from utils.plans import VALID_PLANS, VALID_PAYMENT_MODES
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -44,11 +44,16 @@ class MicrositeUpdate(BaseModel):
     # showcase | self_ship | full. Optional here so an old legacy microsite
     # (plan NULL) can be edited without choosing one; required on create.
     plan: Optional[str] = Field(None, max_length=20)
+    # prepaid_only | cod_and_prepaid. Optional here so a microsite that has no
+    # payment mode yet (legacy: COD + prepaid, as before) can be edited without
+    # choosing one; required on create, and cannot be cleared once set.
+    payment_mode: Optional[str] = Field(None, max_length=20)
 
 
 class MicrositeCreate(MicrositeUpdate):
     subdomain: str = Field(..., max_length=63)
     plan: str = Field(..., max_length=20)
+    payment_mode: str = Field(..., max_length=20)
 
 
 class LocationBody(BaseModel):
@@ -99,7 +104,19 @@ def _clean_plan(raw: Optional[str], *, required: bool) -> Optional[str]:
     return plan
 
 
-def _microsite_fields(body: MicrositeUpdate, *, plan_required: bool = False) -> dict:
+def _clean_payment_mode(raw: Optional[str], *, required: bool) -> Optional[str]:
+    mode = (raw or "").strip().lower() or None
+    if mode is None:
+        if required:
+            raise HTTPException(status_code=400, detail="Please choose a payment setting")
+        return None
+    if mode not in VALID_PAYMENT_MODES:
+        raise HTTPException(status_code=400, detail="Unknown payment setting")
+    return mode
+
+
+def _microsite_fields(body: MicrositeUpdate, *, plan_required: bool = False,
+                      payment_required: bool = False) -> dict:
     brand_name = (body.brand_name or "").strip()
     if not brand_name:
         raise HTTPException(status_code=400, detail="Brand name is required")
@@ -115,6 +132,7 @@ def _microsite_fields(body: MicrositeUpdate, *, plan_required: bool = False) -> 
         "instagram_url": _clean_http_url(body.instagram_url, "Instagram URL"),
         "template_id": template_id,
         "plan": _clean_plan(body.plan, required=plan_required),
+        "payment_mode": _clean_payment_mode(body.payment_mode, required=payment_required),
     }
 
 
@@ -168,7 +186,11 @@ async def create_microsite(body: MicrositeCreate, admin=Depends(require_admin)):
     subdomain, error = ms.validate_subdomain(body.subdomain)
     if error:
         raise HTTPException(status_code=400, detail=error)
-    fields = _microsite_fields(body, plan_required=True)
+    # Plan AND payment setting are both required on create. The payment setting
+    # is required even for a Showcase microsite (where it has no effect while
+    # the plan stays Showcase) so that a later upgrade to a paid plan never
+    # silently turns into "no setting = COD allowed".
+    fields = _microsite_fields(body, plan_required=True, payment_required=True)
     try:
         if await ms.get_microsite_by_subdomain(subdomain):
             raise HTTPException(status_code=409, detail=f"Subdomain '{subdomain}' is already in use")
@@ -213,8 +235,15 @@ async def update_microsite(microsite_id: str, body: MicrositeUpdate, admin=Depen
             raise HTTPException(status_code=404, detail="Microsite not found")
         # A microsite that already has a plan cannot be edited back to "no plan"
         # (that would silently turn it into a legacy shop); a legacy one may
-        # stay empty. Note: subdomain is immutable, never in `fields`.
-        fields = _microsite_fields(body, plan_required=bool(existing.get("plan")))
+        # stay empty. The same rule applies to the payment setting: once set it
+        # cannot be cleared, while a microsite that never had one may stay
+        # empty (no backfill — it keeps behaving as COD + prepaid).
+        # Note: subdomain is immutable, never in `fields`.
+        fields = _microsite_fields(
+            body,
+            plan_required=bool(existing.get("plan")),
+            payment_required=bool(existing.get("payment_mode")),
+        )
         updated = await ms.update_microsite(microsite_id, fields)
         await ms.invalidate_microsite_cache()
         return updated

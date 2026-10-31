@@ -38,10 +38,10 @@
       <div class="table-wrap table-card-wrap">
         <table class="table-card">
           <thead>
-            <tr><th>Brand</th><th>Live URL</th><th>Plan</th><th>Template</th><th>Locations</th><th>Actions</th></tr>
+            <tr><th>Brand</th><th>Live URL</th><th>Plan</th><th>Payment</th><th>Template</th><th>Locations</th><th>Actions</th></tr>
           </thead>
           <tbody id="ms-body">
-            <tr><td colspan="6" style="text-align:center;padding:32px;color:var(--muted)">Loading...</td></tr>
+            <tr><td colspan="7" style="text-align:center;padding:32px;color:var(--muted)">Loading...</td></tr>
           </tbody>
         </table>
       </div>
@@ -107,6 +107,16 @@
     </div>
 
     <div class="form-group">
+      <label class="form-label" id="ms-payment-label">Payment *</label>
+      <select class="form-control" id="ms-payment">
+        <option value="">— Choose payment —</option>
+        <option value="prepaid_only">Prepaid only</option>
+        <option value="cod_and_prepaid">COD + Prepaid</option>
+      </select>
+      <div class="form-hint" id="ms-payment-hint">Prepaid only: customers must pay online (no cash on delivery) for this shop's products — and for the whole checkout if their cart contains any of them. COD + Prepaid: customers can pay either way. Has no effect while the plan is Showcase (nothing can be ordered), but it applies as soon as the plan changes.</div>
+    </div>
+
+    <div class="form-group">
       <label class="form-label">Template</label>
       <select class="form-control" id="ms-template">
         {% for value, label in template_choices %}
@@ -129,6 +139,8 @@
 const TEMPLATE_LABELS = {{ dict(template_choices) | tojson }};
 const PLAN_LABELS = { showcase: 'Showcase', self_ship: 'Self-ship', full: 'Full' };
 const PLAN_BADGES = { showcase: 'badge-muted', self_ship: 'badge-gold', full: 'badge-success' };
+const PAYMENT_LABELS = { prepaid_only: 'Prepaid only', cod_and_prepaid: 'COD + Prepaid' };
+const PAYMENT_BADGES = { prepaid_only: 'badge-gold', cod_and_prepaid: 'badge-success' };
 let editingId = null;
 let baseDomain = {{ base_domain | tojson }};
 let allMicrosites = [];
@@ -141,14 +153,14 @@ async function loadMicrosites() {
     baseDomain = data.base_domain || baseDomain;
     renderTable();
   } catch (e) {
-    body.innerHTML = `<tr><td colspan="6" style="text-align:center;padding:32px;color:var(--muted)">${escapeHtml(e.message || 'Failed to load microsites')}</td></tr>`;
+    body.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:32px;color:var(--muted)">${escapeHtml(e.message || 'Failed to load microsites')}</td></tr>`;
   }
 }
 
 function renderTable() {
   const body = document.getElementById('ms-body');
   if (!allMicrosites.length) {
-    body.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:32px;color:var(--muted)">No microsites yet. Create your first one.</td></tr>';
+    body.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:32px;color:var(--muted)">No microsites yet. Create your first one.</td></tr>';
     return;
   }
   body.innerHTML = allMicrosites.map(m => {
@@ -166,6 +178,9 @@ function renderTable() {
       <td data-label="Plan">${m.plan && PLAN_LABELS[m.plan]
         ? `<span class="badge ${PLAN_BADGES[m.plan] || 'badge-muted'}">${escapeHtml(PLAN_LABELS[m.plan])}</span>`
         : '<span class="badge badge-muted" title="Created before plans existed — behaves exactly as before">Legacy</span>'}</td>
+      <td data-label="Payment">${m.payment_mode && PAYMENT_LABELS[m.payment_mode]
+        ? `<span class="badge ${PAYMENT_BADGES[m.payment_mode] || 'badge-muted'}">${escapeHtml(PAYMENT_LABELS[m.payment_mode])}</span>`
+        : '<span class="badge badge-muted" title="No payment setting — COD and online payment are both allowed, exactly as before">Not set</span>'}</td>
       <td data-label="Template"><span class="badge badge-muted">${escapeHtml(tpl)}</span></td>
       <td data-label="Locations">${Number(m.location_count) || 0}</td>
       <td class="td-actions" data-label="Actions">
@@ -207,6 +222,12 @@ function fillForm(m) {
   planSel.value = (m && m.plan) ? m.plan : '';
   document.getElementById('ms-plan-label').textContent =
     (!m || m.plan) ? 'Plan *' : 'Plan (optional — legacy microsite)';
+  // Payment is required when creating. A microsite that has no payment setting
+  // yet (legacy: COD + online) may stay empty; one that already has one must keep one.
+  const paySel = document.getElementById('ms-payment');
+  paySel.value = (m && m.payment_mode) ? m.payment_mode : '';
+  document.getElementById('ms-payment-label').textContent =
+    (!m || m.payment_mode) ? 'Payment *' : 'Payment (optional — no setting yet, COD + online allowed)';
   const tpl = document.getElementById('ms-template');
   tpl.value = (m && m.template_id && TEMPLATE_LABELS[m.template_id]) ? m.template_id : 'classic';
   document.getElementById('modal-alert').innerHTML = '';
@@ -239,6 +260,7 @@ async function saveMicrosite() {
     instagram_url: document.getElementById('ms-instagram').value.trim() || null,
     template_id: document.getElementById('ms-template').value,
     plan: document.getElementById('ms-plan').value || null,
+    payment_mode: document.getElementById('ms-payment').value || null,
   };
   if (!editingId) data.subdomain = document.getElementById('ms-subdomain').value.trim().toLowerCase();
 
@@ -250,6 +272,10 @@ async function saveMicrosite() {
   const existing = editingId ? allMicrosites.find(x => x.id === editingId) : null;
   if (!data.plan && (!editingId || (existing && existing.plan))) {
     document.getElementById('modal-alert').innerHTML = '<div class="alert alert-danger">Please choose a plan</div>';
+    return;
+  }
+  if (!data.payment_mode && (!editingId || (existing && existing.payment_mode))) {
+    document.getElementById('modal-alert').innerHTML = '<div class="alert alert-danger">Please choose a payment setting</div>';
     return;
   }
 

@@ -416,6 +416,24 @@
 
     .payment-method-option:hover { border-color: var(--border-soft); }
 
+    /* COD is switched off when the cart has an item from a prepaid-only shop */
+    .payment-method-option.disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+      background: #F5F5F5;
+    }
+    .payment-method-option.disabled:hover { border-color: var(--border); }
+    .cod-blocked-note {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #FAFAFA;
+      font-size: 0.8rem;
+      line-height: 1.5;
+      color: var(--muted-2);
+    }
+
     .payment-method-option.selected {
       border-color: #0A0A0A;
       background: #FAFAFA;
@@ -723,6 +741,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
               <div class="payment-method-option-sub">Pay in cash when your order arrives</div>
             </div>
           </div>
+          <div class="cod-blocked-note" id="cod-blocked-note" style="display:none">Some items in your cart are from shops that accept online payment only. Cash on delivery isn't available for this order — please pay online.</div>
           <div class="form-error" id="err-payment-method" style="margin-top:8px"></div>
         </div>
 
@@ -777,13 +796,17 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
       if (itemCount <= 1) return 0;
       return ITEM_SURCHARGE_FOR_SECOND_ITEM + ITEM_SURCHARGE_PER_EXTRA_ITEM * (itemCount - 2);
     }
-    // product id (lowercase) -> { can_order, ships_itself } from
+    // product id (lowercase) -> { can_order, ships_itself, prepaid_only } from
     // /api/products/orderability. Display only: the backend recomputes the real
-    // fee and refuses showcase items on its own. Unknown ids default to a normal
-    // item (delivered by clovical, orderable).
+    // fee and refuses showcase items and COD-for-prepaid-only on its own.
+    // Unknown ids default to a normal item (delivered by clovical, orderable,
+    // COD allowed).
     let planFlags = {};
-    function flagFor(item) { return planFlags[String(item.id).toLowerCase()] || { can_order: true, ships_itself: false }; }
+    function flagFor(item) { return planFlags[String(item.id).toLowerCase()] || { can_order: true, ships_itself: false, prepaid_only: false }; }
     function unorderableItems() { return Cart.get().filter(i => !flagFor(i).can_order); }
+    // Payment is chosen once per checkout: ONE item from a prepaid-only shop
+    // switches COD off for the whole cart (mirrors create_order()).
+    function codBlocked() { return Cart.get().some(i => flagFor(i).can_order && flagFor(i).prepaid_only); }
     // Units that clovical delivers (everything except self-shipped shops' items)
     function chargeableUnits() {
       return Cart.get().reduce((n, i) => n + (flagFor(i).ships_itself ? 0 : (i.qty || 1)), 0);
@@ -816,6 +839,30 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
       el.style.display = "block";
     }
     let selectedPaymentMethod = null;   // "cod" | "cashfree"
+
+    // Hides/disables COD when the cart contains a prepaid-only item, explains
+    // why, and if COD was already chosen, moves the selection to online
+    // payment. Runs at the start of every renderSummary(), BEFORE the fee is
+    // computed, so the COD surcharge preview always matches the server (which
+    // never applies it to a COD-less checkout).
+    function applyPaymentRules() {
+      const blocked = codBlocked();
+      const codEl = document.getElementById("payment-option-cod");
+      const noteEl = document.getElementById("cod-blocked-note");
+      if (codEl) {
+        codEl.classList.toggle("disabled", blocked);
+        codEl.setAttribute("aria-disabled", blocked ? "true" : "false");
+      }
+      if (noteEl) noteEl.style.display = blocked ? "block" : "none";
+      if (blocked && selectedPaymentMethod === "cod") {
+        selectedPaymentMethod = "cashfree";
+        document.querySelectorAll(".payment-method-option").forEach(el => {
+          el.classList.toggle("selected", el.dataset.method === "cashfree");
+        });
+        updateOrderButtonLabel();
+        showToast("Cash on delivery isn't available for this cart — switched to online payment.", "error");
+      }
+    }
     let currentCustomer = null;         // { id, phone, email }
 
     let turnstileOtpWidgetId = null;
@@ -1138,6 +1185,8 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
         return;
       }
 
+      applyPaymentRules();
+
       document.getElementById("summary-items").innerHTML = items.map(item => `
         <div class="order-item">
           <img class="order-item-img" src="${item.image || '/static/images/placeholder.svg'}" alt="${item.name}">
@@ -1182,6 +1231,12 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
     // Payment method selection
     // ═══════════════════════════════════════════════════════════════════
     function selectPaymentMethod(method) {
+      if (method === "cod" && codBlocked()) {
+        // Prepaid-only item in the cart: COD can't be chosen. (The server
+        // refuses it too — this just keeps the page from offering it.)
+        applyPaymentRules();
+        return;
+      }
       selectedPaymentMethod = method;
       document.querySelectorAll(".payment-method-option").forEach(el => {
         el.classList.toggle("selected", el.dataset.method === method);
@@ -1402,8 +1457,10 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
         setTimeout(() => { window.location = "/my-orders"; }, 1800);
       } catch (e) {
         showToast(e.message || "Failed to place order", "error");
-        // The server may have refused a showcase item the page didn't know
-        // about yet — refresh the flags so the error box names it.
+        // The server may have refused a showcase item, or COD for a prepaid-only
+        // item, that the page didn't know about yet. The toast above already
+        // shows the server's message; refreshing the flags updates the alert box
+        // and (via renderSummary -> applyPaymentRules) switches COD off.
         loadPlanFlags();
 
         // Turnstile tokens are single-use — whether this failed because of

@@ -18,7 +18,7 @@ from utils.stock_utils import derive_total_stock
 from utils.image_utils import compress_to_webp
 from utils.plans import (
     can_order, get_shopkeeper_plan, get_shop_locations,
-    get_showcase_shopkeeper_ids_safe, orderability,
+    get_showcase_shopkeeper_ids_safe, orderability_with_payment,
 )
 
 logger = logging.getLogger(__name__)
@@ -273,11 +273,12 @@ class OrderabilityRequest(BaseModel):
 @limiter.limit("60/minute")
 async def products_orderability(request: Request, body: OrderabilityRequest):
     """Public, tiny, no-auth: tells the cart / checkout / wishlist pages which
-    products can be ordered online and which ship from the shop itself (no
-    clovical delivery fee). Returns booleans only — no prices, no shop data."""
+    products can be ordered online, which ship from the shop itself (no
+    clovical delivery fee) and which are from prepaid-only shops (no COD).
+    Returns booleans only — no prices, no shop data."""
     ids = body.ids[:50]
     try:
-        return {"items": await orderability(ids)}
+        return {"items": await orderability_with_payment(ids)}
     except Exception as e:
         logger.error(f"Orderability lookup failed: {e}", exc_info=True)
         raise HTTPException(status_code=503, detail="Could not check these items right now. Please try again.")

@@ -21,6 +21,7 @@ from utils.sms_utils import send_order_sms
 from utils.plans import (
     plans_for_products, can_order, delivery_mode_for_plan, order_is_self_ship,
     MODE_SELF_SHIP, MODE_LEGACY,
+    payment_modes_for_info, PAYMENT_PREPAID_ONLY,
 )
 # Reused as-is for the Cashfree path below — create_order() must never
 # reimplement Cashfree order-creation/session logic itself (see routers/
@@ -550,6 +551,41 @@ async def create_order(order: OrderRequest, request: Request, customer=Depends(r
                 f"{'it' if len(blocked_names) == 1 else 'them'} from your cart and try again."
             ),
         )
+
+    # ── Payment mode (prepaid-only shops) ────────────────────────────────
+    # Payment is chosen once per checkout, so ONE prepaid-only item anywhere in
+    # the cart makes COD unavailable for the whole checkout (no order splitting).
+    # Checked here — after the showcase rejection, before ANY row is inserted or
+    # ANY stock is touched. Only COD needs the lookup; online payment is never
+    # affected. Fails CLOSED: if the payment mode of any item can't be
+    # determined, no COD order is created.
+    if order.payment_method == "cod":
+        if any(pid not in plan_by_pid for pid in item_pids):
+            # A product we can't resolve has no known shop, so its payment mode
+            # can't be known either. (It would be rejected below anyway.)
+            raise HTTPException(status_code=404, detail="One of the products in your cart could not be found.")
+        try:
+            payment_by_pid = await payment_modes_for_info(plan_by_pid)
+        except Exception as e:
+            logger.error(f"Payment mode lookup failed during create_order: {e}", exc_info=True)
+            raise HTTPException(
+                status_code=503,
+                detail="We couldn't verify the payment options for your cart right now. Please try again in a moment, or choose online payment.",
+            )
+        prepaid_names = []
+        for pid in item_pids:
+            if payment_by_pid.get(pid) == PAYMENT_PREPAID_ONLY:
+                name = plan_by_pid[pid]["name"]
+                if name not in prepaid_names:
+                    prepaid_names.append(name)
+        if prepaid_names:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Cash on delivery isn't available for {', '.join(prepaid_names)} — "
+                    "this shop accepts online payment only. Please choose Pay Online to place your order."
+                ),
+            )
 
     mode_by_pid = {
         pid: delivery_mode_for_plan(plan_by_pid[pid]["plan"]) if pid in plan_by_pid else MODE_LEGACY
