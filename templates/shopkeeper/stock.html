@@ -107,6 +107,7 @@ function renderList() {
   }
 
   wrap.innerHTML = filtered.map(p => {
+    if (hasVariants(p)) return variantCardHtml(p);
     const sizes = Array.isArray(p.sizes) ? p.sizes : [];
     const colors = Array.isArray(p.colors) ? p.colors : [];
     const sizeStock = p.size_stock || {};
@@ -156,6 +157,69 @@ function renderList() {
 }
 
 function findItem(id) { return items.find(p => p.id === id); }
+
+// ─── Colour-first products: stock per colour AND per size ───────────────
+function hasVariants(p) {
+  const vs = p.variant_stock;
+  return !!vs && typeof vs === 'object' && Object.values(vs).some(v => v && typeof v === 'object' && Object.keys(v).length);
+}
+function variantLayout(p) {
+  const vs = p.variant_stock || {};
+  const colors = (Array.isArray(p.colors) ? p.colors.filter(c => c in vs) : []).concat(Object.keys(vs).filter(c => !(p.colors || []).includes(c)));
+  const order = Array.isArray(p.sizes) ? p.sizes : [];
+  return colors.map(c => {
+    const per = vs[c] || {};
+    return { color: c, sizes: [...order.filter(s => s in per), ...Object.keys(per).filter(s => !order.includes(s))] };
+  });
+}
+function variantCardHtml(p) {
+  const groups = variantLayout(p).map((g, ci) => `
+    <div style="margin-top:12px">
+      <div style="font-weight:800;font-size:0.88rem;margin-bottom:6px">${escapeHtml(g.color)}</div>
+      <div class="stock-row-group">
+        ${g.sizes.map((s, si) => `
+        <div class="stock-variant">
+          <span class="stock-variant-label">${escapeHtml(s)}</span>
+          <div class="stepper">
+            <button type="button" onclick="stepVariantCS('${p.id}',${ci},${si},-1)" aria-label="One less ${escapeHtml(g.color)} ${escapeHtml(s)}">−</button>
+            <input type="number" min="0" value="${Number(p.variant_stock[g.color][s]) || 0}" onchange="setVariantCS('${p.id}',${ci},${si},this.value)">
+            <button type="button" onclick="stepVariantCS('${p.id}',${ci},${si},1)" aria-label="One more ${escapeHtml(g.color)} ${escapeHtml(s)}">+</button>
+          </div>
+        </div>`).join('')}
+      </div>
+    </div>`).join('');
+  return `
+    <div class="stock-card">
+      ${p.image ? `<img class="stock-thumb" src="${escapeHtml(p.image)}">` : '<div class="thumb-placeholder">—</div>'}
+      <div class="stock-card-info">
+        <div class="stock-card-name">${escapeHtml(p.name)}</div>
+        <div class="stock-card-meta">${escapeHtml(p.category || '—')}</div>
+        <div class="overall-stock-row"><label>Total stock</label><strong>${p.stock}</strong>
+          <span style="font-size:0.75rem;color:var(--muted)">— adds up from the counts below</span></div>
+        ${groups}
+      </div>
+    </div>`;
+}
+async function pushVariantCS(id, ci, si, n) {
+  const item = findItem(id); if (!item) return;
+  const g = variantLayout(item)[ci]; if (!g) return;
+  try {
+    const res = await apiFetch(`/api/shopkeeper/stock/${id}`, { method: 'PUT', body: JSON.stringify({ variant_stock: { [g.color]: { [g.sizes[si]]: n } } }) });
+    if (res.variant_stock !== undefined) item.variant_stock = res.variant_stock;
+    if (res.stock !== undefined) item.stock = res.stock;
+    renderList();
+    showToast('Stock updated ✅');
+  } catch(e) {
+    showToast(e.message || 'Failed to update stock', 'error');
+    loadStock();
+  }
+}
+function setVariantCS(id, ci, si, value) { pushVariantCS(id, ci, si, Math.max(0, parseInt(value, 10) || 0)); }
+function stepVariantCS(id, ci, si, delta) {
+  const item = findItem(id); if (!item) return;
+  const g = variantLayout(item)[ci]; if (!g) return;
+  pushVariantCS(id, ci, si, Math.max(0, (Number(item.variant_stock[g.color][g.sizes[si]]) || 0) + delta));
+}
 
 async function pushStockUpdate(id, payload) {
   try {

@@ -17,6 +17,9 @@ from utils.nimbuspost import create_shipment
 from utils.label_generator import build_shopkeeper_package_pdf
 from utils.cache import cache_get, cache_set, cache_delete, two_layer_get, two_layer_set, mem_clear_pattern, cache_clear_pattern
 from utils.notifications import notify_admins, notify_shopkeeper, notify_customer, check_out_of_stock
+from utils.stock_utils import (
+    uses_variant_stock, variant_count, apply_variant_delta, derive_total_from_variants,
+)
 from utils.sms_utils import send_order_sms
 from utils.plans import (
     plans_for_products, can_order, delivery_mode_for_plan, order_is_self_ship,
@@ -191,21 +194,37 @@ async def _restore_order_stock(order: dict) -> bool:
             logger.warning(f"Product {product_id} no longer exists — skipping stock restoration for order {order.get('id')}")
             return False
 
-        stock_update = {"stock": (prod.get("stock") or 0) + 1}
-
-        size_stock_map = prod.get("size_stock") or {}
         order_size = order.get("size")
-        if order_size in size_stock_map and size_stock_map[order_size] is not None:
-            updated_size_map = dict(size_stock_map)
-            updated_size_map[order_size] = updated_size_map[order_size] + 1
-            stock_update["size_stock"] = updated_size_map
-
-        color_stock_map = prod.get("color_stock") or {}
         order_color = order.get("color")
-        if order_color in color_stock_map and color_stock_map[order_color] is not None:
-            updated_color_map = dict(color_stock_map)
-            updated_color_map[order_color] = updated_color_map[order_color] + 1
-            stock_update["color_stock"] = updated_color_map
+
+        if uses_variant_stock(prod):
+            # Colour-first product: give the unit back to its exact colour+size
+            # and re-derive the overall total from the map so the two can never
+            # drift. If that colour/size pair no longer exists (e.g. the admin
+            # removed it) there is nothing to restore it to.
+            variant_map = prod.get("variant_stock") or {}
+            if variant_count(variant_map, order_color, order_size) is None:
+                logger.warning(f"Order {order.get('id')}: {order_color}/{order_size} no longer stocked on product {product_id} — nothing to restore")
+                return True
+            updated_variant_map = apply_variant_delta(variant_map, order_color, order_size, +1)
+            stock_update = {
+                "stock": derive_total_from_variants(updated_variant_map),
+                "variant_stock": updated_variant_map,
+            }
+        else:
+            stock_update = {"stock": (prod.get("stock") or 0) + 1}
+
+            size_stock_map = prod.get("size_stock") or {}
+            if order_size in size_stock_map and size_stock_map[order_size] is not None:
+                updated_size_map = dict(size_stock_map)
+                updated_size_map[order_size] = updated_size_map[order_size] + 1
+                stock_update["size_stock"] = updated_size_map
+
+            color_stock_map = prod.get("color_stock") or {}
+            if order_color in color_stock_map and color_stock_map[order_color] is not None:
+                updated_color_map = dict(color_stock_map)
+                updated_color_map[order_color] = updated_color_map[order_color] + 1
+                stock_update["color_stock"] = updated_color_map
 
         await run_query(supabase_admin.table("products").update(stock_update).eq("id", product_id))
 
@@ -674,14 +693,26 @@ async def create_order(order: OrderRequest, request: Request, customer=Depends(r
 
             size_stock_map = prod.get("size_stock") or {}
             color_stock_map = prod.get("color_stock") or {}
-            if cart_item.size in size_stock_map and size_stock_map[cart_item.size] is not None \
-                    and size_stock_map[cart_item.size] < cart_item.qty:
-                await _rollback_created_lines()
-                raise HTTPException(status_code=400, detail=f"Size '{cart_item.size}' doesn't have enough stock for {prod['name']}")
-            if cart_item.color in color_stock_map and color_stock_map[cart_item.color] is not None \
-                    and color_stock_map[cart_item.color] < cart_item.qty:
-                await _rollback_created_lines()
-                raise HTTPException(status_code=400, detail=f"Colour '{cart_item.color}' doesn't have enough stock for {prod['name']}")
+            variant_mode = uses_variant_stock(prod)
+            variant_map = prod.get("variant_stock") or {}
+            if variant_mode:
+                # Colour-first product: stock is checked for this exact colour + size.
+                have = variant_count(variant_map, cart_item.color, cart_item.size)
+                if have is None:
+                    await _rollback_created_lines()
+                    raise HTTPException(status_code=400, detail=f"'{prod['name']}' isn't available in {cart_item.color} / size {cart_item.size}.")
+                if have < cart_item.qty:
+                    await _rollback_created_lines()
+                    raise HTTPException(status_code=400, detail=f"{cart_item.color} / size {cart_item.size} doesn't have enough stock for {prod['name']}")
+            else:
+                if cart_item.size in size_stock_map and size_stock_map[cart_item.size] is not None \
+                        and size_stock_map[cart_item.size] < cart_item.qty:
+                    await _rollback_created_lines()
+                    raise HTTPException(status_code=400, detail=f"Size '{cart_item.size}' doesn't have enough stock for {prod['name']}")
+                if cart_item.color in color_stock_map and color_stock_map[cart_item.color] is not None \
+                        and color_stock_map[cart_item.color] < cart_item.qty:
+                    await _rollback_created_lines()
+                    raise HTTPException(status_code=400, detail=f"Colour '{cart_item.color}' doesn't have enough stock for {prod['name']}")
 
             # Main product photo, denormalized onto the order so it stays
             # correct even if the product is later edited or removed.
@@ -748,15 +779,22 @@ async def create_order(order: OrderRequest, request: Request, customer=Depends(r
             # Decrement stock atomically — only succeeds if stock hasn't
             # changed since we read it above. If it has (a concurrent order
             # beat us to it), roll back everything from this checkout.
-            stock_update = {"stock": prod["stock"] - cart_item.qty}
-            if cart_item.size in size_stock_map and size_stock_map[cart_item.size] is not None:
-                updated_size_map = dict(size_stock_map)
-                updated_size_map[cart_item.size] = max(0, updated_size_map[cart_item.size] - cart_item.qty)
-                stock_update["size_stock"] = updated_size_map
-            if cart_item.color in color_stock_map and color_stock_map[cart_item.color] is not None:
-                updated_color_map = dict(color_stock_map)
-                updated_color_map[cart_item.color] = max(0, updated_color_map[cart_item.color] - cart_item.qty)
-                stock_update["color_stock"] = updated_color_map
+            if variant_mode:
+                updated_variant_map = apply_variant_delta(variant_map, cart_item.color, cart_item.size, -cart_item.qty)
+                stock_update = {
+                    "stock": derive_total_from_variants(updated_variant_map),
+                    "variant_stock": updated_variant_map,
+                }
+            else:
+                stock_update = {"stock": prod["stock"] - cart_item.qty}
+                if cart_item.size in size_stock_map and size_stock_map[cart_item.size] is not None:
+                    updated_size_map = dict(size_stock_map)
+                    updated_size_map[cart_item.size] = max(0, updated_size_map[cart_item.size] - cart_item.qty)
+                    stock_update["size_stock"] = updated_size_map
+                if cart_item.color in color_stock_map and color_stock_map[cart_item.color] is not None:
+                    updated_color_map = dict(color_stock_map)
+                    updated_color_map[cart_item.color] = max(0, updated_color_map[cart_item.color] - cart_item.qty)
+                    stock_update["color_stock"] = updated_color_map
 
             stock_result = await run_query(
                 supabase_admin.table("products")

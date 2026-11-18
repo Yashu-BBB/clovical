@@ -97,6 +97,56 @@
     }
     .variant-stock-empty { font-size: 0.8rem; color: var(--muted); }
 
+    /* ─── Colour-first form ──────────────────────────────────────────── */
+    .field-help { font-size:0.8rem; color:var(--muted-2); margin:4px 0 8px; line-height:1.45; }
+    .color-add-row { display:flex; gap:10px; align-items:stretch; }
+    .color-add-row .form-control { flex:1; min-width:0; }
+    .color-add-row .btn { flex-shrink:0; white-space:nowrap; }
+    .color-add-error { color:var(--danger); font-size:0.82rem; font-weight:600; min-height:0; margin-top:6px; }
+    .color-add-error:empty { display:none; }
+    .colors-empty {
+      margin-top:12px; padding:18px 14px; border:2px dashed var(--border); border-radius:12px;
+      text-align:center; font-size:0.85rem; color:var(--muted-2); background:#FAFAFA;
+    }
+    .stock-summary { margin-top:14px; font-size:0.85rem; font-weight:700; text-align:right; }
+
+    .color-block {
+      border:2px solid var(--border); border-radius:14px; padding:14px;
+      margin-top:14px; background:#fff; scroll-margin-top:12px;
+    }
+    .color-block.has-error { border-color:var(--danger); }
+    .color-block.just-added { animation: blockFlash 1.2s ease-out; }
+    @keyframes blockFlash { from { box-shadow:0 0 0 4px rgba(10,10,10,0.18); } to { box-shadow:0 0 0 0 rgba(10,10,10,0); } }
+    .color-block-head {
+      display:flex; align-items:center; justify-content:space-between; gap:10px;
+      padding-bottom:10px; border-bottom:1px solid var(--border); margin-bottom:6px;
+    }
+    .color-block-title { display:flex; align-items:center; gap:10px; min-width:0; flex-wrap:wrap; }
+    .color-block-title h4 { margin:0; font-size:1.05rem; font-weight:800; overflow-wrap:anywhere; }
+    .color-swatch {
+      width:22px; height:22px; border-radius:50%; flex-shrink:0;
+      border:1px solid var(--border-soft); background:#F5F5F5;
+    }
+    .color-block-total { font-size:0.75rem; font-weight:600; color:var(--muted-2); white-space:nowrap; }
+    .color-remove {
+      flex-shrink:0; background:#fff; border:1.5px solid var(--danger); color:var(--danger);
+      border-radius:8px; padding:6px 12px; font-weight:700; font-size:0.78rem;
+      cursor:pointer; min-height:36px; font-family:inherit;
+    }
+    .color-remove:hover { background:var(--danger); color:#fff; }
+    .cb-section { margin-top:14px; }
+    .cb-label { font-size:0.82rem; font-weight:800; margin-bottom:4px; }
+    .cb-help { font-size:0.78rem; color:var(--muted-2); margin-bottom:8px; line-height:1.45; }
+    .cb-error { display:none; color:var(--danger); font-size:0.82rem; font-weight:700; margin-top:14px; line-height:1.4; }
+    .color-block.has-error .cb-error { display:block; }
+    .color-block .variant-stock-row { flex:1 1 calc(50% - 10px); min-width:130px; }
+    .color-block .variant-stock-row .unit { font-size:0.72rem; color:var(--muted-2); }
+    .variant-stock-row input[type="number"].error { border-color:var(--danger); }
+    .color-block .photo-slot { max-width:190px; }
+    .size-chip:focus-visible, .photo-drop:focus-visible { outline:2px solid var(--primary-light); outline-offset:2px; }
+    .custom-size-row { display:flex; gap:8px; margin-top:10px; }
+    .custom-size-row .form-control { flex:1; min-width:0; }
+
     /* ─── MOBILE ─────────────────────────────────────────────────────── */
     @media (max-width: 760px) {
       /* Bigger, centered thumbnail at the top of each stacked request card */
@@ -128,6 +178,15 @@
          row, so both remain comfortably tappable */
       .request-form-actions { flex-direction: column; }
       .request-form-actions .btn-outline { width: 100%; }
+    }
+
+    @media (max-width: 480px) {
+      .color-block { padding:12px; }
+      .color-block-head { align-items:flex-start; }
+      .color-add-row .btn { padding-left:14px; padding-right:14px; }
+      .color-block .variant-stock-row { flex:1 1 100%; }
+      .color-block .photo-slot { max-width:none; min-width:0; flex:1 1 calc(50% - 8px); }
+      .color-block .photo-drop { aspect-ratio:4/5; }
     }
   </style>
 </head>
@@ -195,45 +254,34 @@
         <textarea class="form-control" id="description-input" rows="2" maxlength="2000" placeholder="Describe the product..."></textarea>
       </div>
 
-      <!-- Fabric -->
-      <div class="form-group">
-        <label class="form-label">Fabric</label>
-        <input class="form-control" id="fabric-input" maxlength="100" placeholder="e.g. Cotton, Rayon, Georgette">
-      </div>
-
-      <!-- Your Price -->
-      <div class="form-group">
-        <label class="form-label">Your Price (₹) *</label>
-        <input class="form-control" type="number" min="1" step="0.01" id="price-input" placeholder="What you'll be paid per unit" required>
-      </div>
-
-      <!-- Sizes -->
-      <div class="form-group">
-        <label class="form-label">Sizes *</label>
-        <div class="size-type-tabs">
-          <div class="size-type-tab active" onclick="loadSizePreset('standard', this)">Standard (S-XXL)</div>
-          <div class="size-type-tab" onclick="loadSizePreset('bottom', this)">Bottom Wear (28-42)</div>
-          <div class="size-type-tab" onclick="loadSizePreset('footwear', this)">Footwear (6-11)</div>
-          <div class="size-type-tab" onclick="loadSizePreset('freesize', this)">Free Size</div>
-          <div class="size-type-tab" onclick="loadSizePreset('custom', this)">Custom</div>
+      <!-- Fabric + Price. The price belongs to the whole PRODUCT — it is not
+           repeated per colour. -->
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">Fabric</label>
+          <input class="form-control" id="fabric-input" maxlength="100" placeholder="e.g. Cotton, Rayon, Georgette">
         </div>
-        <div class="size-grid" id="size-chips"></div>
-        <div id="custom-size-wrap" style="display:none;margin-top:10px">
-          <input class="form-control" id="custom-size-input" placeholder="Type size and press Enter (e.g. 36, 38, 40)">
-        </div>
-        <div style="margin-top:8px;font-size:0.82rem;color:var(--muted)">
-          Selected: <span id="selected-sizes-display" style="color:var(--primary);font-weight:600">None</span>
-        </div>
-        <div style="margin-top:12px">
-          <label class="form-label" style="font-size:0.8rem">Stock per size <span style="color:var(--muted);font-weight:400">— leave blank to not track that size separately</span></label>
-          <div id="size-stock-rows" class="variant-stock-rows"></div>
+        <div class="form-group">
+          <label class="form-label">Your Price (₹) *</label>
+          <input class="form-control" type="number" inputmode="decimal" min="1" step="0.01" id="price-input" placeholder="What you'll be paid per piece" required>
+          <div class="field-help">One price for the whole product — the same for every colour.</div>
         </div>
       </div>
 
-      <!-- Colors -->
-      <div class="form-group">
-        <label class="form-label">Colors (comma separated)</label>
-        <input class="form-control" id="colors-input" placeholder="e.g. Red, Black, White, Navy Blue">
+      <!-- Colors: each colour added here gets its own box with its own sizes,
+           stock per size, and photos. -->
+      <div class="form-group" id="colors-section">
+        <label class="form-label" for="color-input">Colors *</label>
+        <div class="field-help">Add every colour you have, one at a time. A separate box appears for each colour — fill in its sizes, how many pieces of each size, and its photos inside that box.</div>
+        <div class="upload-warning">⚠️ Max file size: <strong>10MB per photo</strong>. Photos are shrunk automatically before upload.</div>
+        <div class="color-add-row">
+          <input class="form-control" id="color-input" maxlength="60" autocomplete="off" autocapitalize="words" enterkeyhint="done" placeholder="Type a colour, e.g. White">
+          <button type="button" class="btn btn-primary" id="color-add-btn" onclick="addColorsFromInput()">+ Add colour</button>
+        </div>
+        <div class="color-add-error" id="color-add-error" role="alert"></div>
+        <div id="color-blocks"></div>
+        <div class="colors-empty" id="colors-empty">No colours added yet. Type a colour above (like “White”) and tap <strong>Add colour</strong>.</div>
+        <div class="stock-summary" id="stock-summary" style="display:none"></div>
       </div>
 
       <!-- Size Chart (optional) -->
@@ -265,30 +313,6 @@
         <div id="size-chart-empty-msg" class="size-chart-empty">No size chart added. Select a chart type above to get started.</div>
       </div>
 
-      <!-- Photos: exactly front + back -->
-      <div class="form-group">
-        <label class="form-label">Product Photos — Front &amp; Back *</label>
-        <div class="upload-warning">⚠️ Max file size: <strong>10MB per photo</strong>. Please compress large photos before uploading — files above this limit will be rejected.</div>
-        <div class="two-photo-uploader">
-          <div class="photo-slot">
-            <div class="photo-slot-label">Front side of the dress *</div>
-            <div class="photo-drop" id="drop-front" onclick="triggerPhotoPick('front')">
-              <span class="plus">+</span><span class="hint">Tap to upload front photo</span>
-              <button type="button" class="photo-remove" onclick="event.stopPropagation(); removePhoto('front')">×</button>
-            </div>
-          </div>
-          <div class="photo-slot">
-            <div class="photo-slot-label">Back side of the dress *</div>
-            <div class="photo-drop" id="drop-back" onclick="triggerPhotoPick('back')">
-              <span class="plus">+</span><span class="hint">Tap to upload back photo</span>
-              <button type="button" class="photo-remove" onclick="event.stopPropagation(); removePhoto('back')">×</button>
-            </div>
-          </div>
-        </div>
-        <input type="file" id="front-file-picker" accept="image/jpeg,image/png,image/webp" style="display:none" onchange="onPhotoPicked('front', this)">
-        <input type="file" id="back-file-picker" accept="image/jpeg,image/png,image/webp" style="display:none" onchange="onPhotoPicked('back', this)">
-      </div>
-
       <div class="request-form-actions" style="display:flex;gap:12px;margin-top:8px">
         <button type="submit" class="btn btn-primary btn-lg" style="flex:1" id="submit-btn">Submit for Review</button>
         <button type="button" class="btn btn-outline" onclick="closeAddModal()">Cancel</button>
@@ -300,10 +324,21 @@
 <div id="toast-container"></div>
 <script src="/static/js/shared.js?v={{ ASSET_V }}"></script>
 <script>
-let selectedSizes = [];
-let variantSizeStock = {};
-const photos = { front: null, back: null };
+// ─── STATE ──────────────────────────────────────────────────────────────
+// One entry per colour block. Stock lives ONLY here, per colour AND per size:
+//   { id, name, sizeType, sizes:['S','M'], stock:{S:'3',M:'5'}, front:File|null, back:File|null, frontUrl, backUrl }
+// There is no overall stock and no per-colour-only stock anywhere in this form.
+let colorBlocks = [];
+let blockSeq = 0;
 const MAX_PHOTO_SIZE = 10 * 1024 * 1024;
+const MAX_COLORS = 12;
+const MAX_LABEL_LEN = 40;
+
+// Same cleaning rules as the server (utils/stock_utils.py clean_label)
+function cleanLabel(v) {
+  return String(v ?? '').replace(/'/g, '\u2019').replace(/,/g, ' ')
+    .replace(/[<>"`\\\u0000-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim().slice(0, MAX_LABEL_LEN);
+}
 
 // ─── REQUESTS LIST ──────────────────────────────────────────────────────
 async function loadRequests() {
@@ -314,17 +349,20 @@ async function loadRequests() {
       body.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:32px;color:var(--muted)">No requests submitted yet.</td></tr>';
       return;
     }
-    body.innerHTML = reqs.map(r => `
+    body.innerHTML = reqs.map(r => {
+      const thumb = r.shopkeeper_image_front_thumb || r.shopkeeper_image_front;
+      const nColors = Array.isArray(r.colors) ? r.colors.length : 0;
+      return `
       <tr>
-        <td class="td-plain">${r.shopkeeper_image_front_thumb ? `<img class="req-thumb" src="${r.shopkeeper_image_front_thumb}">` : '<div class="thumb-placeholder">—</div>'}</td>
-        <td data-label="Product"><strong>${r.name}</strong></td>
-        <td data-label="Category">${r.category || '—'}</td>
+        <td class="td-plain">${thumb ? `<img class="req-thumb" src="${escapeAttr(thumb)}">` : '<div class="thumb-placeholder">—</div>'}</td>
+        <td data-label="Product"><strong>${escapeHtml(r.name)}</strong>${nColors ? `<br><span style="font-size:0.78rem;color:var(--muted)">${nColors} colour${nColors > 1 ? 's' : ''}</span>` : ''}</td>
+        <td data-label="Category">${escapeHtml(r.category || '—')}</td>
         <td data-label="Your Price">₹${Number(r.shopkeeper_price).toLocaleString('en-IN')}</td>
         <td data-label="Stock">${r.stock}</td>
-        <td data-label="Status"><span class="badge badge-${r.status === 'accepted' ? 'success' : r.status === 'rejected' ? 'danger' : 'gold'}">${r.status}</span></td>
+        <td data-label="Status"><span class="badge badge-${r.status === 'accepted' ? 'success' : r.status === 'rejected' ? 'danger' : 'gold'}">${escapeHtml(r.status)}</span></td>
         <td data-label="Submitted">${new Date(r.created_at).toLocaleDateString('en-IN')}</td>
-      </tr>
-    `).join('');
+      </tr>`;
+    }).join('');
   } catch(e) {
     showToast(e.message || 'Failed to load requests', 'error');
   }
@@ -351,7 +389,7 @@ async function loadCategoryDropdown(gender) {
   }
 }
 
-// ─── SIZES (identical logic to admin add-product modal) ────────────────
+// ─── SIZE PRESETS (same presets as before) ─────────────────────────────
 const SIZE_PRESETS = {
   standard: ['XS', 'S', 'M', 'L', 'XL', 'XXL', '3XL'],
   bottom: ['26', '28', '30', '32', '34', '36', '38', '40', '42'],
@@ -359,78 +397,280 @@ const SIZE_PRESETS = {
   freesize: ['Free Size'],
   custom: []
 };
+const SIZE_TYPE_LABELS = [
+  ['standard', 'Standard (S-XXL)'], ['bottom', 'Bottom Wear (28-42)'], ['footwear', 'Footwear (6-11)'],
+  ['freesize', 'Free Size'], ['custom', 'Custom']
+];
 
-function loadSizePreset(type, tabEl) {
-  document.querySelectorAll('.size-type-tab').forEach(t => t.classList.remove('active'));
-  tabEl.classList.add('active');
-  document.getElementById('custom-size-wrap').style.display = type === 'custom' ? 'block' : 'none';
-  selectedSizes = [];
-  renderSizeChips(type === 'custom' ? [] : SIZE_PRESETS[type]);
-  if (type === 'freesize') {
-    selectedSizes = ['Free Size'];
-    document.querySelectorAll('.size-chip').forEach(c => c.classList.add('selected'));
-    updateSizesHidden();
+// ─── COLOUR BLOCKS ──────────────────────────────────────────────────────
+function newBlock(name, sizeType) {
+  const b = { id: ++blockSeq, name, sizeType: sizeType || 'standard', sizes: [], stock: {}, front: null, back: null, frontUrl: null, backUrl: null };
+  if (b.sizeType === 'freesize') b.sizes = ['Free Size'];
+  return b;
+}
+function blockEl(b) { return document.querySelector(`.color-block[data-block="${b.id}"]`); }
+function blockOf(node) {
+  const el = node.closest('.color-block');
+  return el ? colorBlocks.find(b => String(b.id) === el.dataset.block) : null;
+}
+function swatchColor(name) {
+  try {
+    for (const c of [name, name.replace(/\s+/g, '')]) if (window.CSS && CSS.supports('color', c)) return c;
+  } catch (e) {}
+  return '';
+}
+function orderedSizes(b) {
+  if (b.sizeType === 'custom') return [...b.sizes];
+  const order = SIZE_PRESETS[b.sizeType] || [];
+  return order.filter(s => b.sizes.includes(s));
+}
+
+function addColorsFromInput() {
+  const input = document.getElementById('color-input');
+  const err = document.getElementById('color-add-error');
+  err.textContent = '';
+  const names = input.value.split(',').map(cleanLabel).filter(Boolean);
+  if (!names.length) { err.textContent = 'Type a colour name first, e.g. White.'; input.focus(); return; }
+  const skipped = []; let firstNew = null;
+  for (const name of names) {
+    if (colorBlocks.some(b => b.name.toLowerCase() === name.toLowerCase())) { skipped.push(name); continue; }
+    if (colorBlocks.length >= MAX_COLORS) { err.textContent = `You can add up to ${MAX_COLORS} colours.`; break; }
+    const prev = colorBlocks[colorBlocks.length - 1];
+    const b = newBlock(name, prev ? prev.sizeType : 'standard');   // new colour starts with the same size type as the last one
+    colorBlocks.push(b);
+    document.getElementById('color-blocks').insertAdjacentHTML('beforeend', blockHtml(b));
+    refreshBlock(b);
+    if (!firstNew) firstNew = b;
   }
+  if (skipped.length) err.textContent = `${skipped.join(', ')} ${skipped.length > 1 ? 'are' : 'is'} already added.`;
+  if (firstNew) {
+    input.value = '';
+    const el = blockEl(firstNew);
+    el.classList.add('just-added');
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } else { input.focus(); }
+  updateSummary();
 }
 
-function renderSizeChips(sizes) {
-  const grid = document.getElementById('size-chips');
-  if (!sizes.length) {
-    grid.innerHTML = '<span style="color:var(--muted);font-size:0.85rem">Type custom sizes above and press Enter</span>';
-    updateSizesHidden(); renderSizeStockRows();
-    return;
-  }
-  grid.innerHTML = sizes.map(s => `<div class="size-chip ${selectedSizes.includes(s) ? 'selected' : ''}" onclick="toggleSize('${s}', this)">${s}</div>`).join('');
-  updateSizesHidden(); renderSizeStockRows();
+function blockHtml(b) {
+  const n = escapeHtml(b.name);
+  return `
+  <div class="color-block" data-block="${b.id}">
+    <div class="color-block-head">
+      <div class="color-block-title">
+        <span class="color-swatch" data-role="swatch"></span>
+        <h4>${n}</h4>
+        <span class="color-block-total" data-role="total"></span>
+      </div>
+      <button type="button" class="color-remove" data-action="remove" aria-label="Remove colour ${escapeAttr(b.name)}">Remove</button>
+    </div>
+
+    <div class="cb-section">
+      <div class="cb-label">1. Which sizes do you have in ${n}?</div>
+      <div class="cb-help">Choose the size type, then tap each size you have in this colour.</div>
+      <div class="size-type-tabs" data-role="tabs">
+        ${SIZE_TYPE_LABELS.map(([k, l]) => `<div class="size-type-tab" role="button" tabindex="0" data-action="size-type" data-type="${k}">${l}</div>`).join('')}
+      </div>
+      <div class="size-grid" data-role="chips"></div>
+      <div class="custom-size-row" data-role="custom-wrap" style="display:none">
+        <input class="form-control" data-role="custom-input" maxlength="40" placeholder="Type a size, e.g. 36" enterkeyhint="done">
+        <button type="button" class="btn btn-primary btn-sm" data-action="add-custom">Add size</button>
+      </div>
+    </div>
+
+    <div class="cb-section">
+      <div class="cb-label">2. How many pieces of each size?</div>
+      <div class="cb-help">A box appears for every size you tap. Enter the stock you have in ${n} for that size.</div>
+      <div class="variant-stock-rows" data-role="stock-rows"></div>
+    </div>
+
+    <div class="cb-section">
+      <div class="cb-label">3. Photos of ${n}</div>
+      <div class="cb-help">Add one front photo and one back photo of this colour.</div>
+      <div class="two-photo-uploader">
+        ${['front', 'back'].map(w => `
+        <div class="photo-slot">
+          <div class="photo-slot-label">${w === 'front' ? 'Front side' : 'Back side'} *</div>
+          <div class="photo-drop" role="button" tabindex="0" data-action="pick" data-which="${w}"></div>
+          <input type="file" data-file="${w}" accept="image/jpeg,image/png,image/webp" style="display:none">
+        </div>`).join('')}
+      </div>
+    </div>
+
+    <div class="cb-error" data-role="error" role="alert"></div>
+  </div>`;
 }
 
-function toggleSize(size, el) {
-  const idx = selectedSizes.indexOf(size);
-  if (idx > -1) { selectedSizes.splice(idx, 1); el.classList.remove('selected'); delete variantSizeStock[size]; }
-  else { selectedSizes.push(size); el.classList.add('selected'); }
-  updateSizesHidden(); renderSizeStockRows();
+function refreshBlock(b) {
+  const el = blockEl(b); if (!el) return;
+  const sw = swatchColor(b.name);
+  const swEl = el.querySelector('[data-role=swatch]');
+  swEl.style.background = sw || '';
+  renderChips(b, el); renderStockRows(b, el); renderPhoto(b, el, 'front'); renderPhoto(b, el, 'back'); updateSummary();
 }
 
-function updateSizesHidden() {
-  document.getElementById('selected-sizes-display').textContent = selectedSizes.length ? selectedSizes.join(', ') : 'None';
+function renderChips(b, el) {
+  el.querySelectorAll('.size-type-tab').forEach(t => t.classList.toggle('active', t.dataset.type === b.sizeType));
+  el.querySelector('[data-role=custom-wrap]').style.display = b.sizeType === 'custom' ? 'flex' : 'none';
+  const grid = el.querySelector('[data-role=chips]');
+  const list = b.sizeType === 'custom' ? b.sizes : SIZE_PRESETS[b.sizeType];
+  if (!list.length) { grid.innerHTML = '<span style="color:var(--muted);font-size:0.85rem">Type your sizes below and tap Add size</span>'; return; }
+  grid.innerHTML = list.map(s => {
+    const sel = b.sizes.includes(s);
+    return `<div class="size-chip${sel ? ' selected' : ''}" role="button" tabindex="0" data-action="toggle-size" data-size="${escapeAttr(s)}">${escapeHtml(s)}${b.sizeType === 'custom' ? ' ✕' : ''}</div>`;
+  }).join('');
 }
 
-document.addEventListener('DOMContentLoaded', () => {
-  const customInput = document.getElementById('custom-size-input');
-  customInput?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      const val = customInput.value.trim();
-      if (val && !selectedSizes.includes(val)) {
-        selectedSizes.push(val);
-        const chip = document.createElement('div');
-        chip.className = 'size-chip selected';
-        chip.textContent = val;
-        chip.onclick = () => { toggleSize(val, chip); chip.remove(); };
-        const grid = document.getElementById('size-chips');
-        if (grid.querySelector('span')) grid.innerHTML = '';
-        grid.appendChild(chip);
-        updateSizesHidden(); renderSizeStockRows();
-      }
-      customInput.value = '';
-    }
-  });
-});
-
-function renderSizeStockRows() {
-  const wrap = document.getElementById('size-stock-rows');
-  if (!wrap) return;
-  if (!selectedSizes.length) { wrap.innerHTML = '<span class="variant-stock-empty">Select sizes above first</span>'; return; }
-  wrap.innerHTML = selectedSizes.map(s => `
+function renderStockRows(b, el) {
+  const wrap = el.querySelector('[data-role=stock-rows]');
+  const sizes = orderedSizes(b);
+  if (!sizes.length) { wrap.innerHTML = '<span class="variant-stock-empty">Pick a size above first</span>'; return; }
+  wrap.innerHTML = sizes.map(s => `
     <div class="variant-stock-row">
-      <span class="variant-stock-label">${s}</span>
-      <input type="number" min="0" placeholder="—" value="${variantSizeStock[s] !== undefined ? variantSizeStock[s] : ''}" oninput="setSizeStock('${s}', this.value)">
+      <span class="variant-stock-label">${escapeHtml(s)}</span>
+      <input type="number" inputmode="numeric" pattern="[0-9]*" min="0" step="1" placeholder="Qty" data-action="stock" data-size="${escapeAttr(s)}" value="${escapeAttr(b.stock[s] ?? '')}" aria-label="Pieces of size ${escapeAttr(s)} in ${escapeAttr(b.name)}">
+      <span class="unit">pcs</span>
     </div>`).join('');
 }
-function setSizeStock(size, val) {
-  if (val === '' || val === null) delete variantSizeStock[size];
-  else variantSizeStock[size] = Math.max(0, parseInt(val, 10) || 0);
+
+function renderPhoto(b, el, which) {
+  const drop = el.querySelector(`.photo-drop[data-which="${which}"]`);
+  const url = b[which + 'Url'];
+  drop.classList.toggle('has-image', !!url);
+  drop.innerHTML = url
+    ? `<img src="${url}" alt="${which} photo of ${escapeAttr(b.name)}"><button type="button" class="photo-remove" data-action="remove-photo" data-which="${which}" aria-label="Remove ${which} photo">×</button>`
+    : `<span class="plus">+</span><span class="hint">Tap to upload ${which} photo</span>`;
 }
+
+function blockTotal(b) {
+  return b.sizes.reduce((sum, s) => sum + (/^\d+$/.test(String(b.stock[s] ?? '').trim()) ? parseInt(b.stock[s], 10) : 0), 0);
+}
+function updateSummary() {
+  document.getElementById('colors-empty').style.display = colorBlocks.length ? 'none' : 'block';
+  let all = 0;
+  colorBlocks.forEach(b => {
+    const t = blockTotal(b); all += t;
+    const el = blockEl(b);
+    if (el) el.querySelector('[data-role=total]').textContent = t ? `${t} pcs` : '';
+  });
+  const s = document.getElementById('stock-summary');
+  s.style.display = colorBlocks.length ? 'block' : 'none';
+  s.textContent = `Total: ${all} piece${all === 1 ? '' : 's'} across ${colorBlocks.length} colour${colorBlocks.length === 1 ? '' : 's'}`;
+}
+
+function removeBlock(b) {
+  const hasData = b.sizes.length || b.front || b.back;
+  if (hasData && !confirm(`Remove ${b.name}? Its sizes, stock and photos will be deleted from this form.`)) return;
+  releasePhotoUrls(b);
+  blockEl(b)?.remove();
+  colorBlocks = colorBlocks.filter(x => x !== b);
+  updateSummary();
+}
+function releasePhotoUrls(b) {
+  if (b.frontUrl) URL.revokeObjectURL(b.frontUrl);
+  if (b.backUrl) URL.revokeObjectURL(b.backUrl);
+}
+
+function setSizeType(b, type) {
+  if (b.sizeType === type) return;
+  if (b.sizes.length && type !== 'freesize' && !confirm(`Changing the size type clears the sizes and stock you entered for ${b.name}. Continue?`)) return;
+  b.sizeType = type; b.sizes = []; b.stock = {};
+  if (type === 'freesize') b.sizes = ['Free Size'];
+  const el = blockEl(b); renderChips(b, el); renderStockRows(b, el); updateSummary();
+}
+function toggleSize(b, size) {
+  const i = b.sizes.indexOf(size);
+  if (i > -1) { b.sizes.splice(i, 1); delete b.stock[size]; } else b.sizes.push(size);
+  const el = blockEl(b); renderChips(b, el); renderStockRows(b, el); updateSummary();
+}
+function addCustomSize(b) {
+  const el = blockEl(b);
+  const input = el.querySelector('[data-role=custom-input]');
+  const val = cleanLabel(input.value);
+  if (val && !b.sizes.some(s => s.toLowerCase() === val.toLowerCase())) b.sizes.push(val);
+  input.value = '';
+  renderChips(b, el); renderStockRows(b, el); updateSummary();
+}
+
+// ─── PHOTOS (one front + one back per colour) ───────────────────────────
+// Phone photos are big; shrink to max 1600px JPEG before upload so several
+// colours upload quickly on mobile data. Falls back to the original file.
+async function shrinkImage(file) {
+  try {
+    const bmp = await createImageBitmap(file);
+    const scale = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+    if (scale === 1 && file.size <= 1.5 * 1024 * 1024) { bmp.close && bmp.close(); return file; }
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(bmp.width * scale); canvas.height = Math.round(bmp.height * scale);
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    bmp.close && bmp.close();
+    const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.85));
+    if (!blob || blob.size >= file.size) return file;
+    return new File([blob], (file.name || 'photo').replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' });
+  } catch (e) { return file; }
+}
+
+async function onPhotoPicked(b, which, input) {
+  const file = input.files[0];
+  input.value = '';
+  if (!file) return;
+  if (file.type && !/^image\/(jpeg|png|webp)$/.test(file.type)) { showToast('Please choose a JPG, PNG or WEBP photo', 'error'); return; }
+  if (file.size > MAX_PHOTO_SIZE) { showToast(`${which === 'front' ? 'Front' : 'Back'} photo exceeds 10MB — please choose a smaller file`, 'error'); return; }
+  const prepared = await shrinkImage(file);
+  if (prepared.size > 5 * 1024 * 1024) { showToast('That photo is still too large — please choose a smaller one', 'error'); return; }
+  if (!colorBlocks.includes(b)) return;            // colour was removed while processing
+  if (b[which + 'Url']) URL.revokeObjectURL(b[which + 'Url']);
+  b[which] = prepared; b[which + 'Url'] = URL.createObjectURL(prepared);
+  renderPhoto(b, blockEl(b), which);
+}
+function removePhoto(b, which) {
+  if (b[which + 'Url']) URL.revokeObjectURL(b[which + 'Url']);
+  b[which] = null; b[which + 'Url'] = null;
+  renderPhoto(b, blockEl(b), which);
+}
+
+// One set of listeners handles every colour block
+(function wireBlocks() {
+  const root = document.getElementById('color-blocks');
+  const clearErr = (b) => blockEl(b)?.classList.remove('has-error');
+  root.addEventListener('click', (e) => {
+    const t = e.target.closest('[data-action]'); if (!t || !root.contains(t)) return;
+    const b = blockOf(t); if (!b) return;
+    clearErr(b);
+    switch (t.dataset.action) {
+      case 'remove': removeBlock(b); break;
+      case 'size-type': setSizeType(b, t.dataset.type); break;
+      case 'toggle-size': toggleSize(b, t.dataset.size); break;
+      case 'add-custom': addCustomSize(b); break;
+      case 'pick': blockEl(b).querySelector(`input[data-file="${t.dataset.which}"]`).click(); break;
+      case 'remove-photo': e.stopPropagation(); removePhoto(b, t.dataset.which); break;
+    }
+  });
+  root.addEventListener('input', (e) => {
+    const t = e.target; if (t.dataset.action !== 'stock') return;
+    const b = blockOf(t); if (!b) return;
+    b.stock[t.dataset.size] = t.value; t.classList.remove('error'); clearErr(b); updateSummary();
+  });
+  root.addEventListener('change', (e) => {
+    const t = e.target; if (!t.matches('input[type=file][data-file]')) return;
+    const b = blockOf(t); if (b) { clearErr(b); onPhotoPicked(b, t.dataset.file, t); }
+  });
+  root.addEventListener('keydown', (e) => {
+    const t = e.target;
+    if (e.key === 'Enter' && t.tagName === 'INPUT' && t.type !== 'file') {
+      e.preventDefault();                                   // Enter must never submit the whole form from inside a colour box
+      if (t.dataset.role === 'custom-input') { const b = blockOf(t); if (b) addCustomSize(b); }
+      else t.blur();
+    } else if ((e.key === 'Enter' || e.key === ' ') && t.getAttribute('role') === 'button' && t.dataset.action) {
+      e.preventDefault(); t.click();
+    }
+  });
+  document.getElementById('color-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); addColorsFromInput(); }
+  });
+})();
 
 // ─── SIZE CHART (identical logic to admin add-product modal) ───────────
 const SIZE_CHART_PRESETS = {
@@ -489,63 +729,100 @@ function removeSizeChartRow(idx) { const data = collectSizeChartTable(); data.ro
 function removeSizeChartColumn(idx) { if (idx === 0) return; const data = collectSizeChartTable(); data.columns.splice(idx, 1); data.rows.forEach(r => r.splice(idx, 1)); renderSizeChartTable(data.columns, data.rows); }
 function clearSizeChart() { document.getElementById('size-chart-type-select').value = ''; hideSizeChartEditor(); }
 
-// ─── FRONT/BACK PHOTO UPLOADER ──────────────────────────────────────────
-function triggerPhotoPick(which) { document.getElementById(`${which}-file-picker`).click(); }
-
-function onPhotoPicked(which, input) {
-  const file = input.files[0];
-  if (!file) return;
-  if (file.size > MAX_PHOTO_SIZE) {
-    showToast(`${which === 'front' ? 'Front' : 'Back'} photo exceeds 10MB — please choose a smaller file`, 'error');
-    input.value = '';
-    return;
-  }
-  photos[which] = file;
-  const drop = document.getElementById(`drop-${which}`);
-  drop.classList.add('has-image');
-  drop.innerHTML = `<img src="${URL.createObjectURL(file)}"><button type="button" class="photo-remove" onclick="event.stopPropagation(); removePhoto('${which}')">×</button>`;
-}
-
-function removePhoto(which) {
-  photos[which] = null;
-  document.getElementById(`${which}-file-picker`).value = '';
-  const drop = document.getElementById(`drop-${which}`);
-  drop.classList.remove('has-image');
-  drop.innerHTML = `<span class="plus">+</span><span class="hint">Tap to upload ${which} photo</span><button type="button" class="photo-remove" onclick="event.stopPropagation(); removePhoto('${which}')">×</button>`;
-}
-
 // ─── MODAL OPEN/CLOSE ────────────────────────────────────────────────────
 function openAddModal() {
   document.getElementById('request-form').reset();
   document.getElementById('modal-alert').innerHTML = '';
-  selectedSizes = []; variantSizeStock = {};
-  photos.front = null; photos.back = null;
-  removePhoto('front'); removePhoto('back');
+  document.getElementById('color-add-error').textContent = '';
+  colorBlocks.forEach(releasePhotoUrls);
+  colorBlocks = [];
+  document.getElementById('color-blocks').innerHTML = '';
+  updateSummary();
   clearSizeChart();
   selectGender('Girls');
-  loadSizePreset('standard', document.querySelector('.size-type-tab'));
   document.getElementById('add-modal').classList.add('open');
 }
 function closeAddModal() { document.getElementById('add-modal').classList.remove('open'); }
+
+// ─── VALIDATION ──────────────────────────────────────────────────────────
+// Every colour needs: at least one size, a stock number for every size it has,
+// stock in at least one size, and a front + back photo.
+function validateBlocks() {
+  let first = null;
+  colorBlocks.forEach(b => {
+    const el = blockEl(b);
+    el.querySelectorAll('.variant-stock-row input').forEach(i => i.classList.remove('error'));
+    const msgs = [];
+    if (!b.sizes.length) {
+      msgs.push(`Pick at least one size for ${b.name}.`);
+    } else {
+      const bad = orderedSizes(b).filter(s => !/^\d+$/.test(String(b.stock[s] ?? '').trim()));
+      if (bad.length) {
+        msgs.push(`Enter how many pieces you have in ${b.name} for size ${bad.join(', ')} (type 0 if none).`);
+        bad.forEach(s => el.querySelectorAll('.variant-stock-row input').forEach(i => { if (i.dataset.size === s) i.classList.add('error'); }));
+      } else if (!b.sizes.some(s => parseInt(b.stock[s], 10) > 0)) {
+        msgs.push(`${b.name} needs stock in at least one size.`);
+      }
+    }
+    if (!b.front || !b.back) {
+      msgs.push(!b.front && !b.back ? `Add a front photo and a back photo for ${b.name}.` : `Add the ${!b.front ? 'front' : 'back'} photo for ${b.name}.`);
+    }
+    el.querySelector('[data-role=error]').textContent = msgs.join(' ');
+    el.classList.toggle('has-error', msgs.length > 0);
+    if (msgs.length && !first) first = { block: b, message: msgs[0] };
+  });
+  return first;
+}
+
+function showFormError(msg) {
+  document.getElementById('modal-alert').innerHTML = `<div class="alert alert-danger">⚠️ ${escapeHtml(msg)}</div>`;
+  showToast(msg, 'error');
+}
+
+// XHR (not fetch) so the button can show upload progress — several colours
+// means several photos, which is slow on mobile data.
+function postWithProgress(url, fd, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url);
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(Math.round(e.loaded / e.total * 100)); };
+    xhr.onload = () => {
+      let body = null; try { body = JSON.parse(xhr.responseText); } catch (_) {}
+      if (xhr.status >= 200 && xhr.status < 300) return resolve(body);
+      const d = body && body.detail;
+      reject(new Error(typeof d === 'string' ? d : 'Please check the form and try again.'));
+    };
+    xhr.onerror = () => reject(new Error('Network problem — please check your connection and try again.'));
+    xhr.send(fd);
+  });
+}
 
 // ─── SUBMIT ──────────────────────────────────────────────────────────────
 document.getElementById('request-form').addEventListener('submit', async function(e) {
   e.preventDefault();
   const btn = document.getElementById('submit-btn');
+  document.getElementById('modal-alert').innerHTML = '';
 
-  if (!selectedSizes.length) {
-    document.getElementById('modal-alert').innerHTML = '<div class="alert alert-danger">Please select at least one size</div>';
+  if (!colorBlocks.length) {
+    showFormError('Add at least one colour — type a colour above and tap “Add colour”.');
+    document.getElementById('colors-section').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    document.getElementById('color-input').focus();
     return;
   }
-  if (!photos.front || !photos.back) {
-    document.getElementById('modal-alert').innerHTML = '<div class="alert alert-danger">Please upload both front and back photos</div>';
+  const problem = validateBlocks();
+  if (problem) {
+    showFormError(problem.message);
+    blockEl(problem.block).scrollIntoView({ behavior: 'smooth', block: 'center' });
     return;
   }
 
-  btn.disabled = true; btn.textContent = 'Submitting...';
+  btn.disabled = true; btn.textContent = 'Uploading...';
 
-  const colorsList = (document.getElementById('colors-input').value || '').split(',').map(c => c.trim()).filter(Boolean);
-  const sizeStockOut = {}; selectedSizes.forEach(s => { if (variantSizeStock[s] !== undefined) sizeStockOut[s] = variantSizeStock[s]; });
+  const variants = colorBlocks.map(b => {
+    const sizes = {};
+    orderedSizes(b).forEach(s => { sizes[s] = parseInt(b.stock[s], 10); });
+    return { color: b.name, sizes };
+  });
 
   const editorVisible = document.getElementById('size-chart-editor').style.display !== 'none';
   let sizeChartJson = '';
@@ -560,25 +837,23 @@ document.getElementById('request-form').addEventListener('submit', async functio
   fd.append('description', document.getElementById('description-input').value || '');
   fd.append('fabric', document.getElementById('fabric-input').value || '');
   fd.append('shopkeeper_price', document.getElementById('price-input').value);
-  fd.append('sizes', JSON.stringify(selectedSizes));
-  fd.append('colors', JSON.stringify(colorsList));
-  fd.append('size_stock', JSON.stringify(sizeStockOut));
-  // Stock is tracked only per-size for shopkeeper requests — color_stock is
-  // intentionally not sent; the backend defaults it to {} when absent.
+  fd.append('variants', JSON.stringify(variants));
   fd.append('category', document.getElementById('category-select').value);
   fd.append('gender', window.selectedGender || 'Girls');
   if (sizeChartJson) fd.append('size_chart', sizeChartJson);
-  fd.append('image_front', photos.front);
-  fd.append('image_back', photos.back);
+  // Photos in the SAME order as `variants`
+  colorBlocks.forEach(b => { fd.append('image_fronts', b.front); fd.append('image_backs', b.back); });
 
   try {
-    const res = await fetch('/api/requests/submit', { method: 'POST', body: fd });
-    if (!res.ok) { const err = await res.json(); throw new Error(err.detail || 'Failed to submit'); }
+    await postWithProgress('/api/requests/submit', fd, (pct) => {
+      btn.textContent = pct >= 100 ? 'Saving...' : `Uploading... ${pct}%`;
+    });
     showToast('Submitted for review ✅');
     closeAddModal();
     loadRequests();
   } catch(err) {
-    document.getElementById('modal-alert').innerHTML = `<div class="alert alert-danger">⚠️ ${err.message}</div>`;
+    document.getElementById('modal-alert').innerHTML = `<div class="alert alert-danger">⚠️ ${escapeHtml(err.message)}</div>`;
+    document.getElementById('modal-alert').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
   btn.disabled = false; btn.textContent = 'Submit for Review';
 });

@@ -11,6 +11,7 @@ from utils.cache import (
     cache_clear_pattern, mem_clear_pattern,
 )
 from utils.notifications import check_out_of_stock
+from utils.stock_utils import uses_variant_stock, merge_variant_stock_update, derive_total_from_variants
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -18,11 +19,11 @@ router = APIRouter()
 # Fields shown to the shopkeeper for their own live products. Deliberately
 # excludes our_price/mrp/profit — the shopkeeper only ever sees the price
 # they get paid (shopkeeper_price), never the margin on top of it.
-SHOPKEEPER_PRODUCT_FIELDS = "id,name,category,gender,shopkeeper_price,sizes,colors,size_stock,color_stock,stock,image,created_at"
+SHOPKEEPER_PRODUCT_FIELDS = "id,name,category,gender,shopkeeper_price,sizes,colors,size_stock,color_stock,variant_stock,stock,image,created_at"
 
 # Same fields, plus what's needed to render per-size/per-colour stock
 # controls on the shopkeeper's own Stock page.
-SHOPKEEPER_STOCK_FIELDS = "id,name,category,image,sizes,colors,stock,size_stock,color_stock"
+SHOPKEEPER_STOCK_FIELDS = "id,name,category,image,sizes,colors,stock,size_stock,color_stock,variant_stock"
 
 
 @router.get("/me")
@@ -98,6 +99,8 @@ class ShopkeeperStockUpdate(BaseModel):
     stock: Optional[int] = None
     size_stock: Optional[dict] = None
     color_stock: Optional[dict] = None
+    # Colour-first products: {"White": {"S": 3, "M": 5}}; overall total is derived.
+    variant_stock: Optional[dict] = None
 
 
 async def _clear_shopkeeper_and_public_caches(shopkeeper_id: int):
@@ -120,7 +123,7 @@ async def update_my_stock(product_id: str, data: ShopkeeperStockUpdate, shopkeep
     a shopkeeper can never modify a product that isn't theirs."""
     try:
         owner_check = await run_query(
-            supabase_admin.table("products").select("id,name,shopkeeper_id,stock,size_stock,color_stock").eq("id", product_id).single()
+            supabase_admin.table("products").select("id,name,shopkeeper_id,stock,size_stock,color_stock,variant_stock").eq("id", product_id).single()
         )
         if not owner_check.data:
             raise HTTPException(status_code=404, detail="Product not found")
@@ -129,12 +132,25 @@ async def update_my_stock(product_id: str, data: ShopkeeperStockUpdate, shopkeep
         before_stock = owner_check.data
 
         updates = {}
-        if data.stock is not None:
-            updates["stock"] = max(0, data.stock)
-        if data.size_stock is not None:
-            updates["size_stock"] = {k: max(0, v) for k, v in data.size_stock.items()}
-        if data.color_stock is not None:
-            updates["color_stock"] = {k: max(0, v) for k, v in data.color_stock.items()}
+        if uses_variant_stock(before_stock):
+            if data.stock is not None or data.size_stock is not None or data.color_stock is not None:
+                raise HTTPException(status_code=400, detail="This product tracks stock per colour and size — change those counts instead.")
+            if data.variant_stock is not None:
+                try:
+                    new_vs = merge_variant_stock_update(before_stock.get("variant_stock") or {}, data.variant_stock)
+                except ValueError as e:
+                    raise HTTPException(status_code=400, detail=str(e))
+                updates["variant_stock"] = new_vs
+                updates["stock"] = derive_total_from_variants(new_vs)
+        else:
+            if data.variant_stock is not None:
+                raise HTTPException(status_code=400, detail="This product doesn't track stock per colour and size.")
+            if data.stock is not None:
+                updates["stock"] = max(0, data.stock)
+            if data.size_stock is not None:
+                updates["size_stock"] = {k: max(0, v) for k, v in data.size_stock.items()}
+            if data.color_stock is not None:
+                updates["color_stock"] = {k: max(0, v) for k, v in data.color_stock.items()}
         if not updates:
             raise HTTPException(status_code=400, detail="No fields to update")
 
@@ -145,7 +161,7 @@ async def update_my_stock(product_id: str, data: ShopkeeperStockUpdate, shopkeep
         await check_out_of_stock(
             product_id, before_stock.get("name") or "Product",
             before_stock,
-            {"stock": updated.get("stock"), "size_stock": updated.get("size_stock"), "color_stock": updated.get("color_stock")},
+            {"stock": updated.get("stock"), "size_stock": updated.get("size_stock"), "color_stock": updated.get("color_stock"), "variant_stock": updated.get("variant_stock")},
         )
         return updated
     except HTTPException:

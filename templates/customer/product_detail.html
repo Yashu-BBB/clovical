@@ -958,6 +958,11 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
     let product = null;
     let selectedSize = null;
     let selectedColor = null;
+    // Colour-first products carry variant_stock = {colour: {size: n}}. When it
+    // is present, size availability depends on the chosen colour. Older
+    // products have none and keep using size_stock / color_stock below.
+    let variantMap = null;
+    let productSizes = [];
 
     // ─── IMAGE GALLERY STATE ─────────────────────────────────────────
     let galleryImages = [];
@@ -1169,12 +1174,12 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
         // Sizes
         const sizes = Array.isArray(product.sizes) ? product.sizes : JSON.parse(product.sizes || "[]");
         const sizeStockMap = (product.size_stock && typeof product.size_stock === 'object') ? product.size_stock : {};
+        const vs = (product.variant_stock && typeof product.variant_stock === 'object') ? product.variant_stock : {};
+        variantMap = Object.values(vs).some(v => v && typeof v === 'object' && Object.keys(v).length) ? vs : null;
+        productSizes = sizes;
         const sizeWrap = document.getElementById("size-chips");
         if (sizes.length > 0) {
-          sizeWrap.innerHTML = sizes.map(s => {
-            const outOfStock = isVariantOutOfStock(sizeStockMap, s);
-            return `<div class="size-chip${outOfStock ? ' chip-disabled' : ''}" ${outOfStock ? 'title="Out of stock"' : `onclick="selectChip(this,'size','${s}')"`}>${s}</div>`;
-          }).join("");
+          renderSizeChips();
           const firstAvailable = sizeWrap.querySelector('.size-chip:not(.chip-disabled)');
           if (sizes.length === 1 && firstAvailable) selectChip(firstAvailable, "size", sizes[0]);
         } else {
@@ -1187,7 +1192,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
         const colorWrap = document.getElementById("color-chips");
         if (colors.length > 0) {
           colorWrap.innerHTML = colors.map(c => {
-            const outOfStock = isVariantOutOfStock(colorStockMap, c);
+            const outOfStock = variantMap ? !colorHasStock(c) : isVariantOutOfStock(colorStockMap, c);
             return `<div class="color-chip${outOfStock ? ' chip-disabled' : ''}" ${outOfStock ? 'title="Out of stock"' : `onclick="selectChip(this,'color','${c}')"`}>${c}</div>`;
           }).join("");
           const firstAvailable = colorWrap.querySelector('.color-chip:not(.chip-disabled)');
@@ -1232,6 +1237,30 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
     // restriction and just relies on the overall product stock — so this
     // stays fully backward-compatible with products that never had
     // per-variant stock configured.
+    // ── Colour-first stock helpers (only used when variantMap is set) ──────
+    function colorHasStock(color) {
+      const m = variantMap && variantMap[color];
+      return !!m && Object.values(m).some(n => n > 0);
+    }
+    // With a colour chosen: that colour's own count for the size.
+    // With no colour yet: the size is available if ANY colour has it.
+    function sizeInStock(size, color) {
+      if (color) return ((variantMap[color] || {})[size] || 0) > 0;
+      return Object.values(variantMap).some(m => m && (m[size] || 0) > 0);
+    }
+    // Renders the size chips; for colour-first products they fade according to
+    // the selected colour, for older products exactly as before.
+    function renderSizeChips() {
+      const wrap = document.getElementById("size-chips");
+      const sizeStockMap = (product.size_stock && typeof product.size_stock === 'object') ? product.size_stock : {};
+      wrap.innerHTML = productSizes.map(s => {
+        const outOfStock = variantMap ? !sizeInStock(s, selectedColor) : isVariantOutOfStock(sizeStockMap, s);
+        const title = variantMap && selectedColor && outOfStock ? `Not available in ${selectedColor}` : 'Out of stock';
+        const sel = !outOfStock && selectedSize === s ? ' selected' : '';
+        return `<div class="size-chip${outOfStock ? ' chip-disabled' : ''}${sel}" ${outOfStock ? `title="${title}"` : `onclick="selectChip(this,'size','${s}')"`}>${s}</div>`;
+      }).join("");
+    }
+
     function isVariantOutOfStock(stockMap, value) {
       if (!stockMap || typeof stockMap !== 'object') return false;
       const v = stockMap[value];
@@ -1244,10 +1273,28 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
       group.querySelectorAll(".size-chip,.color-chip").forEach(c => c.classList.remove("selected"));
       el.classList.add("selected");
       if (type === "size") selectedSize = value;
-      if (type === "color") selectedColor = value;
+      if (type === "color") {
+        selectedColor = value;
+        if (variantMap) {
+          // A size the new colour doesn't have is dropped (never a dead end:
+          // colours themselves are never faded by the chosen size).
+          if (selectedSize && !sizeInStock(selectedSize, value)) {
+            showToast(`Size '${selectedSize}' isn't available in ${value} — please pick another size`, "error");
+            selectedSize = null;
+          }
+          renderSizeChips();
+        }
+      }
     }
 
     function selectedVariantAvailable() {
+      if (variantMap) {
+        if (selectedColor && selectedSize && !sizeInStock(selectedSize, selectedColor)) {
+          showToast(`Size '${selectedSize}' is out of stock in ${selectedColor}`, "error");
+          return false;
+        }
+        return true;
+      }
       const sizeStockMap = (product?.size_stock && typeof product.size_stock === 'object') ? product.size_stock : {};
       const colorStockMap = (product?.color_stock && typeof product.color_stock === 'object') ? product.color_stock : {};
       if (selectedSize && isVariantOutOfStock(sizeStockMap, selectedSize)) {

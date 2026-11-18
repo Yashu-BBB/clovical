@@ -117,6 +117,25 @@ async def check_out_of_stock(product_id: str, product_name: str, before: dict, a
                 if b_val is not None and a_val is not None and b_val > 0 and a_val <= 0:
                     newly_out.append(f"{label} '{key}'")
 
+        # Colour-first products: {colour: {size: n}}. Report a whole colour
+        # running out once; otherwise report the specific colour/size pair.
+        b_var = before.get("variant_stock") or {}
+        a_var = after.get("variant_stock") or {}
+        if isinstance(b_var, dict) and isinstance(a_var, dict):
+            for color, a_sizes in a_var.items():
+                b_sizes = b_var.get(color)
+                if not isinstance(a_sizes, dict) or not isinstance(b_sizes, dict):
+                    continue
+                b_total = sum(n for n in b_sizes.values() if isinstance(n, (int, float)) and n > 0)
+                a_total = sum(n for n in a_sizes.values() if isinstance(n, (int, float)) and n > 0)
+                if b_total > 0 and a_total <= 0:
+                    newly_out.append(f"Colour '{color}'")
+                    continue
+                for size, a_val in a_sizes.items():
+                    b_val = b_sizes.get(size)
+                    if b_val is not None and a_val is not None and b_val > 0 and a_val <= 0:
+                        newly_out.append(f"{color} / size {size}")
+
         if newly_out:
             details = ", ".join(newly_out)
             await notify_admins(

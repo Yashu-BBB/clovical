@@ -81,6 +81,20 @@
     .variant-stock-row .variant-stock-label { font-weight: 600; font-size: 0.82rem; }
     .variant-stock-row .variant-stock-val { font-size: 0.82rem; color: var(--muted); }
 
+    /* colour-first request review */
+    .vr-card { border:1.5px solid var(--border); border-radius:12px; padding:12px; margin-top:10px; background:#fff; }
+    .vr-head { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+    .vr-head h4 { margin:0; font-size:1rem; overflow-wrap:anywhere; }
+    .vr-total { font-size:0.75rem; font-weight:600; color:var(--muted); }
+    .vr-listing { margin-top:14px; padding-top:12px; border-top:1px dashed var(--border); }
+    .vr-listing .cb-title { font-size:0.82rem; font-weight:800; margin-bottom:2px; }
+    .vr-listing .cb-sub { font-size:0.75rem; color:var(--muted); margin-bottom:8px; }
+    .vr-photos { display:flex; gap:12px; flex-wrap:wrap; margin-top:10px; }
+    .vr-photo { width:90px; }
+    .vr-photo img { width:90px; height:110px; object-fit:cover; border-radius:10px; border:2px solid var(--border); display:block; }
+    .vr-photo .btn { margin-top:6px; width:90px; padding:4px 0; font-size:0.72rem; }
+    .vr-photo-missing { width:90px; height:110px; border:2px dashed var(--border); border-radius:10px; display:flex; align-items:center; justify-content:center; font-size:0.72rem; color:var(--muted); }
+
     .readonly-field {
       background: #FAFAFA !important; color: var(--text); cursor: default;
     }
@@ -202,8 +216,19 @@
     </div>
     <div id="discount-preview" style="margin-top:-8px;margin-bottom:10px;font-size:0.82rem;color:#2E7D4F;display:none"></div>
 
-    <!-- Sizes (read-only) -->
-    <div class="form-group">
+    <!-- Colour-first requests: one card per colour (sizes, stock per size, photos) -->
+    <div class="form-group" id="variant-review" style="display:none">
+      <label class="form-label">Colours, sizes &amp; stock <span class="locked-note">— as submitted by the shopkeeper</span></label>
+      <div class="locked-note" style="margin:2px 0 4px">Each colour goes live as its <strong>own product</strong>. Add that colour's model / AI images in its box below.</div>
+      <div id="variant-cards"></div>
+      <div id="variant-total" style="margin-top:10px;font-size:0.85rem;font-weight:700;text-align:right"></div>
+      <div style="margin-top:6px">
+        <button type="button" class="btn btn-outline btn-sm" style="font-size:0.78rem" onclick="downloadAllColorPhotos()">⬇ Download all colour photos</button>
+      </div>
+    </div>
+
+    <!-- Sizes (read-only) — older requests only -->
+    <div class="form-group" id="legacy-sizes">
       <label class="form-label">Sizes <span class="locked-note">— as submitted by the shopkeeper</span></label>
       <div class="size-grid" id="ro-size-chips"></div>
       <div style="margin-top:12px">
@@ -212,8 +237,8 @@
       </div>
     </div>
 
-    <!-- Colors (read-only) -->
-    <div class="form-group">
+    <!-- Colors (read-only) — older requests only -->
+    <div class="form-group" id="legacy-colors">
       <label class="form-label">Colors <span class="locked-note">— as submitted by the shopkeeper</span></label>
       <div class="size-grid" id="ro-color-chips"></div>
       <div style="margin-top:12px">
@@ -231,14 +256,15 @@
       <div id="ro-size-chart-empty" style="font-size:0.82rem;color:var(--muted)">No size chart submitted.</div>
     </div>
 
-    <!-- Overall stock (read-only) -->
+    <!-- Overall stock (read-only) — total is always derived for colour-first requests -->
     <div class="form-group">
       <label class="form-label">Overall Stock <span class="locked-note">— as submitted by the shopkeeper</span></label>
       <input class="form-control readonly-field" id="ro-stock" readonly>
     </div>
 
-    <!-- Shopkeeper's original photos (reference only, never edited here) -->
-    <div class="form-group">
+    <!-- Shopkeeper's original photos (reference only, never edited here) — older requests only;
+         colour-first requests show each colour's photos inside its card above -->
+    <div class="form-group" id="legacy-photos">
       <label class="form-label">Shopkeeper's Submitted Photos <span class="locked-note">— reference only, deleted automatically once accepted</span></label>
       <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start">
         <div>
@@ -259,7 +285,7 @@
 
     <!-- Listing Image(s) — editable, identical uploader to the admin
          add-product modal. This becomes the product's stored image set. -->
-    <div class="form-group">
+    <div class="form-group" id="legacy-listing">
       <label class="form-label">Listing Image(s) (1–6 photos) *</label>
       <div class="multi-img-uploader" id="img-uploader"></div>
       <div class="img-count-label" id="img-count">0/6 images · First image = main product photo</div>
@@ -332,6 +358,16 @@ function openReview(r) {
   document.getElementById('mrp-input').value = r.mrp != null ? r.mrp : '';
   updateDiscountPreview();
 
+  // Colour-first request? (variant_stock = {colour: {size: n}}). Older requests
+  // have none and use the original sections below.
+  const vs = (r.variant_stock && typeof r.variant_stock === 'object') ? r.variant_stock : {};
+  const isVariant = Object.values(vs).some(v => v && typeof v === 'object' && Object.keys(v).length);
+  document.getElementById('variant-review').style.display = isVariant ? 'block' : 'none';
+  ['legacy-sizes', 'legacy-colors', 'legacy-photos', 'legacy-listing'].forEach(id => document.getElementById(id).style.display = isVariant ? 'none' : 'block');
+  if (isVariant) renderVariantReview(r, vs);
+  const nColors = isVariant ? ((Array.isArray(r.colors) && r.colors.length) ? r.colors.length : Object.keys(vs).length) : 0;
+  document.getElementById('accept-btn').textContent = nColors > 1 ? `Accept → Make ${nColors} Products Live` : 'Accept → Make Live';
+
   // Sizes (read-only chips)
   const sizes = Array.isArray(r.sizes) ? r.sizes : (r.sizes ? JSON.parse(r.sizes) : []);
   document.getElementById('ro-size-chips').innerHTML = sizes.length
@@ -373,6 +409,117 @@ function openReview(r) {
   loadExistingImages(r.admin_images || []);
 
   document.getElementById('review-modal').classList.add('open');
+}
+
+function renderVariantReview(r, vs) {
+  const colors = (Array.isArray(r.colors) && r.colors.length) ? r.colors : Object.keys(vs);
+  const sizeOrder = Array.isArray(r.sizes) ? r.sizes : [];
+  const images = (r.color_images && typeof r.color_images === 'object') ? r.color_images : {};
+  let grand = 0;
+  variantColors = colors;
+  const savedImgs = (r.color_admin_images && typeof r.color_admin_images === 'object') ? r.color_admin_images : {};
+  colorSlots = colors.map(c => (savedImgs[c] || []).map(url => ({ type: 'existing', url })));
+  document.getElementById('variant-cards').innerHTML = colors.map((c, i) => {
+    const per = vs[c] || {};
+    const sizes = [...sizeOrder.filter(s => s in per), ...Object.keys(per).filter(s => !sizeOrder.includes(s))];
+    const total = sizes.reduce((a, s) => a + (Number(per[s]) || 0), 0); grand += total;
+    const img = images[c] || {};
+    const slot = (which, label) => img[which]
+      ? `<div class="vr-photo"><div class="locked-note" style="margin-bottom:4px">${label}</div><img src="${escapeHtml(img[which])}" alt="${label} of ${escapeHtml(c)}"><button type="button" class="btn btn-outline btn-sm" data-dl="${escapeHtml(img[which])}" data-name="${escapeHtml(c)}-${which}">⬇ Download</button></div>`
+      : `<div class="vr-photo"><div class="locked-note" style="margin-bottom:4px">${label}</div><div class="vr-photo-missing">No photo</div></div>`;
+    return `<div class="vr-card">
+      <div class="vr-head"><h4>${escapeHtml(c)}</h4><span class="vr-total">${total} pcs</span></div>
+      <div class="variant-stock-rows">${sizes.map(s => `<div class="variant-stock-row"><span class="variant-stock-label">${escapeHtml(s)}</span><span class="variant-stock-val">${escapeHtml(per[s])}</span></div>`).join('') || '<span class="locked-note">No sizes</span>'}</div>
+      <div class="vr-photos">${slot('front', 'Front')}${slot('back', 'Back')}</div>
+      <div class="vr-listing">
+        <div class="cb-title">Listing image(s) for ${escapeHtml(c)} (1–6) *</div>
+        <div class="cb-sub">Model / AI images for the <strong>${escapeHtml(c)}</strong> product. First image = main photo.</div>
+        <div class="multi-img-uploader" id="cu-${i}"></div>
+        <div class="img-count-label" id="cc-${i}"></div>
+        <input type="file" id="cf-${i}" data-ci="${i}" accept="image/jpeg,image/png,image/webp" multiple style="display:none">
+      </div>
+    </div>`;
+  }).join('');
+  colors.forEach((_, i) => renderColorUploader(i));
+  document.getElementById('variant-total').textContent = `Total: ${grand} pieces across ${colors.length} colour${colors.length === 1 ? '' : 's'}`;
+}
+
+// ─── PER-COLOUR LISTING IMAGES (colour-first requests) ──────────────────
+// colorSlots[i] = [{type:'existing'|'new', url, file?}]  for variantColors[i]
+let variantColors = [];
+let colorSlots = [];
+
+function renderColorUploader(i) {
+  const box = document.getElementById(`cu-${i}`); if (!box) return;
+  const slots = colorSlots[i];
+  box.innerHTML = '';
+  slots.forEach((slot, idx) => {
+    const div = document.createElement('div');
+    div.className = 'img-slot' + (idx === 0 ? ' is-main' : '');
+    div.draggable = true; div.dataset.idx = idx;
+    const img = document.createElement('img'); img.src = slot.url; img.alt = `${variantColors[i]} image ${idx + 1}`; div.appendChild(img);
+    const rm = document.createElement('button'); rm.type = 'button'; rm.className = 'img-slot-remove'; rm.title = 'Remove image'; rm.textContent = '×';
+    rm.onclick = (e) => { e.stopPropagation(); slots.splice(idx, 1); renderColorUploader(i); };
+    div.appendChild(rm);
+    if (idx === 0) { const star = document.createElement('span'); star.className = 'img-slot-star'; star.textContent = '☆ Main'; div.appendChild(star); }
+    div.addEventListener('dragstart', e => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', idx); div.style.opacity = '0.5'; });
+    div.addEventListener('dragend', () => div.style.opacity = '1');
+    div.addEventListener('dragover', e => { e.preventDefault(); div.classList.add('drag-over'); });
+    div.addEventListener('dragleave', () => div.classList.remove('drag-over'));
+    div.addEventListener('drop', e => {
+      e.preventDefault(); div.classList.remove('drag-over');
+      const from = parseInt(e.dataTransfer.getData('text/plain'), 10), to = idx;
+      if (!isNaN(from) && from !== to) { const [m] = slots.splice(from, 1); slots.splice(to, 0, m); renderColorUploader(i); }
+    });
+    box.appendChild(div);
+  });
+  if (slots.length < MAX_IMAGES) {
+    const add = document.createElement('button'); add.type = 'button'; add.className = 'img-add-slot';
+    add.innerHTML = '<span class="plus">+</span><span>Add</span>';
+    add.onclick = () => document.getElementById(`cf-${i}`).click();
+    box.appendChild(add);
+  }
+  document.getElementById(`cc-${i}`).textContent = `${slots.length}/${MAX_IMAGES} images`;
+}
+
+document.getElementById('variant-cards').addEventListener('change', (e) => {
+  const input = e.target; if (!input.matches('input[type=file][data-ci]')) return;
+  const i = parseInt(input.dataset.ci, 10);
+  const files = Array.from(input.files || []); input.value = '';
+  files.slice(0, MAX_IMAGES - colorSlots[i].length).forEach(file => colorSlots[i].push({ type: 'new', file, url: URL.createObjectURL(file) }));
+  renderColorUploader(i);
+});
+
+document.getElementById('variant-cards').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-dl]'); if (!b) return;
+  downloadPhotoUrl(b.dataset.dl, b.dataset.name);
+});
+
+async function downloadPhotoUrl(url, label) {
+  const safeProduct = ((activeRequest && activeRequest.name) || 'product').replace(/[^a-z0-9]+/gi, '-').toLowerCase();
+  const safeLabel = String(label).replace(/[^a-z0-9]+/gi, '-').toLowerCase();
+  const filename = `${safeProduct}-${safeLabel}.webp`;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('Fetch failed');
+    const blobUrl = URL.createObjectURL(await res.blob());
+    const a = document.createElement('a');
+    a.href = blobUrl; a.download = filename;
+    document.body.appendChild(a); a.click(); a.remove();
+    URL.revokeObjectURL(blobUrl);
+  } catch (e) {
+    window.open(url, '_blank');   // same fallback as the single-photo download
+  }
+}
+
+async function downloadAllColorPhotos() {
+  const ci = (activeRequest && activeRequest.color_images) || {};
+  const colors = (activeRequest.colors && activeRequest.colors.length) ? activeRequest.colors : Object.keys(ci);
+  for (const c of colors) {
+    for (const which of ['front', 'back']) {
+      if (ci[c] && ci[c][which]) { await downloadPhotoUrl(ci[c][which], `${c}-${which}`); await new Promise(r => setTimeout(r, 350)); }
+    }
+  }
 }
 
 function closeModal() {
@@ -519,6 +666,11 @@ function loadExistingImages(images) {
 }
 
 // ─── SAVE / ACCEPT / REJECT ─────────────────────────────────────────────
+function isVariantRequest() {
+  const vs = activeRequest && activeRequest.variant_stock;
+  return !!vs && typeof vs === 'object' && Object.values(vs).some(v => v && typeof v === 'object' && Object.keys(v).length);
+}
+
 function buildFormData() {
   const fd = new FormData();
   const ourPrice = document.getElementById('our-price-input').value;
@@ -526,6 +678,17 @@ function buildFormData() {
   if (ourPrice !== '') fd.append('our_price', ourPrice);
   if (mrp !== '') fd.append('mrp', mrp);
 
+  if (isVariantRequest()) {
+    // one image set per colour: keep-lists + new files tagged with their colour
+    const keep = {}; const fileColors = [];
+    variantColors.forEach((c, i) => {
+      keep[c] = colorSlots[i].filter(s => s.type === 'existing').map(s => s.url);
+      colorSlots[i].filter(s => s.type === 'new').forEach(s => { fd.append('new_images', s.file); fileColors.push(c); });
+    });
+    fd.append('color_keep_images', JSON.stringify(keep));
+    fd.append('new_images_colors', JSON.stringify(fileColors));
+    return fd;
+  }
   const keepUrls = imageSlots.filter(s => s.type === 'existing').map(s => s.url);
   const newFiles = imageSlots.filter(s => s.type === 'new').map(s => s.file);
   fd.append('keep_images', JSON.stringify(keepUrls));
@@ -558,7 +721,15 @@ async function acceptRequest() {
     document.getElementById('modal-alert').innerHTML = '<div class="alert alert-danger">Set Our Price before accepting</div>';
     return;
   }
-  if (!imageSlots.length) {
+  if (isVariantRequest()) {
+    const missing = variantColors.filter((c, i) => !colorSlots[i].length);
+    if (missing.length) {
+      document.getElementById('modal-alert').innerHTML = `<div class="alert alert-danger">Attach at least one product image for: ${missing.map(escapeHtml).join(', ')}</div>`;
+      const i = variantColors.indexOf(missing[0]);
+      document.getElementById(`cu-${i}`).scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+  } else if (!imageSlots.length) {
     document.getElementById('modal-alert').innerHTML = '<div class="alert alert-danger">Attach at least one product image before accepting</div>';
     return;
   }
@@ -569,14 +740,19 @@ async function acceptRequest() {
     const fd = buildFormData();
     const upd = await fetch(`/api/requests/admin/${activeRequest.id}`, { method: 'PUT', body: fd });
     if (!upd.ok) { const err = await upd.json(); throw new Error(err.detail || 'Failed to save changes'); }
-    await apiFetch(`/api/requests/admin/${activeRequest.id}/accept`, { method: 'POST' });
-    showToast('Accepted — now live! ✅');
+    const acc = await apiFetch(`/api/requests/admin/${activeRequest.id}/accept`, { method: 'POST' });
+    showToast(acc && acc.count > 1 ? `Accepted — ${acc.count} products now live! ✅` : 'Accepted — now live! ✅');
     closeModal();
     loadRequests();
   } catch(e) {
     document.getElementById('modal-alert').innerHTML = `<div class="alert alert-danger">⚠️ ${e.message}</div>`;
   }
-  btn.disabled = false; btn.textContent = 'Accept → Make Live';
+  btn.disabled = false; openReviewLabel();
+}
+
+function openReviewLabel() {
+  const n = isVariantRequest() ? variantColors.length : 0;
+  document.getElementById('accept-btn').textContent = n > 1 ? `Accept → Make ${n} Products Live` : 'Accept → Make Live';
 }
 
 async function rejectRequest() {

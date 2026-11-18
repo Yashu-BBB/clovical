@@ -14,7 +14,10 @@ from utils.cache import (
 )
 from utils.auth_utils import require_admin
 from utils.notifications import check_out_of_stock
-from utils.stock_utils import derive_total_stock
+from utils.stock_utils import (
+    derive_total_stock, derive_total_from_variants, uses_variant_stock,
+    merge_variant_stock_update, prune_variant_stock,
+)
 from utils.image_utils import compress_to_webp
 from utils.plans import (
     can_order, get_shopkeeper_plan, get_shop_locations,
@@ -31,7 +34,9 @@ SAFE_FIELDS = "id,name,description,our_price,mrp,sizes,colors,image,images,categ
 
 # Used ONLY for the single-product endpoint, which needs the owning shop to look
 # up its plan. shopkeeper_id is stripped again before anything is returned.
-PRODUCT_DETAIL_SELECT = SAFE_FIELDS + ",shopkeeper_id"
+# variant_stock = per-colour-per-size stock; the product page needs it to fade
+# unavailable sizes for the chosen colour. Listing payloads don't need it.
+PRODUCT_DETAIL_SELECT = SAFE_FIELDS + ",variant_stock,shopkeeper_id"
 
 # Never allowed in any public response, even if an old cached row still has them.
 _PRIVATE_KEYS = ("shopkeeper_code", "shopkeeper_id", "shopkeeper_price")
@@ -542,9 +547,12 @@ async def edit_product(
         # update, and (below) as the fallback total when size_stock isn't
         # part of this particular request.
         before_stock = None
-        if size_stock is not None or color_stock is not None:
-            pre = await run_query(supabase_admin.table("products").select("name,stock,size_stock,color_stock").eq("id", product_id).single())
+        if size_stock is not None or color_stock is not None or colors is not None or sizes is not None:
+            pre = await run_query(supabase_admin.table("products").select("name,stock,size_stock,color_stock,variant_stock,sizes,colors").eq("id", product_id).single())
             before_stock = pre.data
+        # Colour-first products keep stock ONLY in variant_stock; this form's
+        # old size/colour stock inputs must not overwrite or contradict it.
+        variant_mode = uses_variant_stock(before_stock)
 
         updates = {}
         if name is not None: updates["name"] = name
@@ -569,7 +577,19 @@ async def edit_product(
         if fabric is not None: updates["fabric"] = fabric or None
         if mrp is not None: updates["mrp"] = mrp if mrp > 0 else None
         if featured is not None: updates["featured"] = featured
-        if size_stock is not None:
+        if variant_mode and (sizes is not None or colors is not None):
+            # Keep variant_stock in step with the colour/size lists: anything
+            # removed here is dropped from the stock map and the derived total
+            # is recomputed. (Renaming a colour therefore drops that colour's
+            # counts — they are keyed by colour name.)
+            pruned = prune_variant_stock(
+                before_stock.get("variant_stock") or {},
+                updates.get("colors", before_stock.get("colors") or []),
+                updates.get("sizes", before_stock.get("sizes") or []),
+            )
+            updates["variant_stock"] = pruned
+            updates["stock"] = derive_total_from_variants(pruned)
+        if size_stock is not None and not variant_mode:
             try:
                 parsed = json.loads(size_stock)
                 if isinstance(parsed, dict):
@@ -583,7 +603,7 @@ async def edit_product(
                     updates["stock"] = derive_total_stock(parsed, fallback=prev_stock)
             except Exception:
                 pass
-        if color_stock is not None:
+        if color_stock is not None and not variant_mode:
             try:
                 parsed = json.loads(color_stock)
                 if isinstance(parsed, dict):
@@ -655,7 +675,7 @@ async def edit_product(
             await check_out_of_stock(
                 product_id, before_stock.get("name") or updated.get("name") or "Product",
                 before_stock,
-                {"stock": updated.get("stock"), "size_stock": updated.get("size_stock"), "color_stock": updated.get("color_stock")},
+                {"stock": updated.get("stock"), "size_stock": updated.get("size_stock"), "color_stock": updated.get("color_stock"), "variant_stock": updated.get("variant_stock")},
             )
         return updated
     except HTTPException:
@@ -720,7 +740,7 @@ async def delete_product(product_id: str, admin=Depends(require_admin)):
 # product and adjust its stock, so this list stays lightweight even with a
 # large catalog.
 
-STOCK_FIELDS = "id,name,category,shopkeeper_code,stock,size_stock,color_stock"
+STOCK_FIELDS = "id,name,category,shopkeeper_code,stock,size_stock,color_stock,variant_stock,sizes,colors"
 
 
 @router.get("/admin/stock-list")
@@ -745,6 +765,9 @@ class StockUpdate(BaseModel):
     stock: Optional[int] = None
     size_stock: Optional[dict] = None
     color_stock: Optional[dict] = None
+    # Colour-first products: {"White": {"S": 3, "M": 5}} — counts only; the
+    # overall total is always derived from this map.
+    variant_stock: Optional[dict] = None
 
 
 @router.put("/admin/stock/{product_id}")
@@ -752,16 +775,29 @@ async def admin_update_stock(product_id: str, data: StockUpdate, admin=Depends(r
     """Text/number-only stock update — e.g. for recording an offline sale
     made at the shopkeeper's physical shop. Never touches image fields."""
     try:
-        pre = await run_query(supabase_admin.table("products").select("name,stock,size_stock,color_stock").eq("id", product_id).single())
+        pre = await run_query(supabase_admin.table("products").select("name,stock,size_stock,color_stock,variant_stock").eq("id", product_id).single())
         before_stock = pre.data
 
         updates = {}
-        if data.stock is not None:
-            updates["stock"] = max(0, data.stock)
-        if data.size_stock is not None:
-            updates["size_stock"] = data.size_stock
-        if data.color_stock is not None:
-            updates["color_stock"] = data.color_stock
+        if uses_variant_stock(before_stock):
+            if data.stock is not None or data.size_stock is not None or data.color_stock is not None:
+                raise HTTPException(status_code=400, detail="This product tracks stock per colour and size — change those counts instead.")
+            if data.variant_stock is not None:
+                try:
+                    new_vs = merge_variant_stock_update(before_stock.get("variant_stock") or {}, data.variant_stock)
+                except ValueError as e:
+                    raise HTTPException(status_code=400, detail=str(e))
+                updates["variant_stock"] = new_vs
+                updates["stock"] = derive_total_from_variants(new_vs)
+        else:
+            if data.variant_stock is not None:
+                raise HTTPException(status_code=400, detail="This product doesn't track stock per colour and size.")
+            if data.stock is not None:
+                updates["stock"] = max(0, data.stock)
+            if data.size_stock is not None:
+                updates["size_stock"] = data.size_stock
+            if data.color_stock is not None:
+                updates["color_stock"] = data.color_stock
         if not updates:
             raise HTTPException(status_code=400, detail="No fields to update")
 
@@ -775,7 +811,7 @@ async def admin_update_stock(product_id: str, data: StockUpdate, admin=Depends(r
             await check_out_of_stock(
                 product_id, before_stock.get("name") or "Product",
                 before_stock,
-                {"stock": updated.get("stock"), "size_stock": updated.get("size_stock"), "color_stock": updated.get("color_stock")},
+                {"stock": updated.get("stock"), "size_stock": updated.get("size_stock"), "color_stock": updated.get("color_stock"), "variant_stock": updated.get("variant_stock")},
             )
         return updated
     except HTTPException:
@@ -789,9 +825,13 @@ async def admin_update_stock(product_id: str, data: StockUpdate, admin=Depends(r
 async def admin_mark_sold(product_id: str, qty: int = 1, admin=Depends(require_admin)):
     """Quick 'mark N sold' action — decrements overall stock by qty (floors at 0)."""
     try:
-        res = await run_query(supabase_admin.table("products").select("name,stock").eq("id", product_id).single())
+        res = await run_query(supabase_admin.table("products").select("name,stock,variant_stock").eq("id", product_id).single())
         if not res.data:
             raise HTTPException(status_code=404, detail="Product not found")
+        if uses_variant_stock(res.data):
+            # A bare "-1" has no colour/size, so it would put the overall total
+            # out of step with the per-colour/size counts.
+            raise HTTPException(status_code=400, detail="This product tracks stock per colour and size — reduce the exact colour/size instead.")
         old_stock = res.data.get("stock") or 0
         new_stock = max(0, old_stock - max(1, qty))
         await run_query(supabase_admin.table("products").update({"stock": new_stock}).eq("id", product_id))
