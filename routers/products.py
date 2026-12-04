@@ -740,7 +740,7 @@ async def delete_product(product_id: str, admin=Depends(require_admin)):
 # product and adjust its stock, so this list stays lightweight even with a
 # large catalog.
 
-STOCK_FIELDS = "id,name,category,shopkeeper_code,stock,size_stock,color_stock,variant_stock,sizes,colors"
+STOCK_FIELDS = "id,name,category,shopkeeper_code,stock,size_stock,color_stock,variant_stock,sizes,colors,image"
 
 
 @router.get("/admin/stock-list")
