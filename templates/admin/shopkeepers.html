@@ -9,6 +9,15 @@
   <link rel="stylesheet" href="/static/css/admin.css">
   <style>
     .login-status-cell { display:flex; align-items:center; gap:6px; }
+    .np-cell { display:flex; flex-direction:column; align-items:flex-start; gap:6px; }
+    .np-box { display:none; flex-direction:column; gap:6px; width:100%; max-width:260px; padding:8px; border:1px solid var(--border, #e5e5e5); border-radius:8px; }
+    .np-box.open { display:flex; }
+    .np-summary { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:12px; font-size:0.9rem; }
+    .np-pending-row td:first-child { box-shadow: inset 3px 0 0 #d97706; }
+    .np-pending-row { background: rgba(217,119,6,0.06); }
+    .np-msg { font-size:0.8rem; color:var(--muted); word-break:break-word; }
+    .np-msg.err { color:#b42318; }
+    .np-msg.ok { color:#067647; }
 
     @media (max-width: 760px) {
       /* Shop name cell reads better full-width without a redundant
@@ -37,13 +46,23 @@
     </div>
 
     <div class="admin-content">
+      <div class="np-summary">
+        <strong id="np-registered-line">Registered: – of – shops</strong>
+        <label style="display:flex;align-items:center;gap:8px">Show
+          <select class="form-control" id="np-filter" style="width:auto" onchange="renderTable()">
+            <option value="all">All shops</option>
+            <option value="pending">Not registered / needs action</option>
+            <option value="registered">Registered</option>
+          </select>
+        </label>
+      </div>
       <div class="table-wrap table-card-wrap">
         <table class="table-card">
           <thead>
-            <tr><th>Code</th><th>Shop</th><th>Products</th><th>Sold</th><th>Panel Login</th><th>Actions</th></tr>
+            <tr><th>Code</th><th>Shop</th><th>Products</th><th>Sold</th><th>Panel Login</th><th>NimbusPost Pickup</th><th>Actions</th></tr>
           </thead>
           <tbody id="sk-body">
-            <tr><td colspan="6" style="text-align:center;padding:32px;color:var(--muted)">Loading...</td></tr>
+            <tr><td colspan="7" style="text-align:center;padding:32px;color:var(--muted)">Loading...</td></tr>
           </tbody>
         </table>
       </div>
@@ -141,18 +160,26 @@ async function loadShopkeepers() {
     allShopkeepers = await apiFetch('/api/shopkeepers/admin/all');
     renderTable();
   } catch (e) {
-    body.innerHTML = `<tr><td colspan="6" style="text-align:center;padding:32px;color:var(--muted)">${e.message || 'Failed to load shopkeepers'}</td></tr>`;
+    body.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:32px;color:var(--muted)">${e.message || 'Failed to load shopkeepers'}</td></tr>`;
   }
 }
 
 function renderTable() {
   const body = document.getElementById('sk-body');
   if (!allShopkeepers.length) {
-    body.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:32px;color:var(--muted)">No shopkeepers yet</td></tr>';
+    body.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:32px;color:var(--muted)">No shopkeepers yet</td></tr>';
     return;
   }
-  body.innerHTML = allShopkeepers.map(sk => `
-    <tr>
+  updateNpSummary();
+  const filter = (document.getElementById('np-filter') || {}).value || 'all';
+  const shown = allShopkeepers.filter(sk =>
+    filter === 'pending' ? npIsPending(sk) : filter === 'registered' ? npState(sk) === 'registered' : true);
+  if (!shown.length) {
+    body.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:32px;color:var(--muted)">No shops match this filter</td></tr>';
+    return;
+  }
+  body.innerHTML = shown.map(sk => `
+    <tr class="${npIsPending(sk) ? 'np-pending-row' : ''}">
       <td class="td-plain" data-label="Code"><strong>${escapeHtml(sk.code)}</strong></td>
       <td data-label="Shop">
         <div>
@@ -167,6 +194,7 @@ function renderTable() {
           <span class="badge badge-${sk.has_login ? 'success' : 'muted'}">${sk.has_login ? 'Active' : 'Not set'}</span>
         </span>
       </td>
+      <td data-label="NimbusPost Pickup">${renderNimbusCell(sk)}</td>
       <td class="td-actions" data-label="Actions">
         <button class="btn btn-outline btn-sm" onclick='openEdit(${JSON.stringify(sk)})'>Edit</button>
         <button class="btn btn-outline btn-sm" onclick="openCredsModal(${sk.id}, '${escapeHtml(sk.shop_name)}', ${sk.has_login})">${sk.has_login ? 'Reset Login' : 'Set Login'}</button>
@@ -175,6 +203,106 @@ function renderTable() {
       </td>
     </tr>
   `).join('');
+}
+
+// ─── NimbusPost pickup warehouse (OTP flow) ─────────────────────────────
+function npState(sk) {
+  if (sk.needs_warehouse === false) return 'not_needed';
+  const status = String(sk.nimbuspost_warehouse_status || '').toLowerCase();
+  if (!status) return 'not_registered';
+  if (status === 'needs_registration') return 'changed';
+  if (status === 'active') return 'registered';
+  return 'other';
+}
+
+function npBadge(sk) {
+  const state = npState(sk);
+  if (state === 'not_needed') return '<span class="badge badge-muted">Not needed (self-ship)</span>';
+  if (state === 'not_registered') return '<span class="badge badge-muted">Not registered</span>';
+  if (state === 'changed') return '<span class="badge badge-danger">Address changed: register again</span>';
+  if (state === 'registered') return '<span class="badge badge-success">Registered</span>';
+  return `<span class="badge badge-gold">${escapeHtml(String(sk.nimbuspost_warehouse_status || ''))}</span>`;
+}
+
+// "pending" = a shop that needs a warehouse but does not have a working one yet
+function npIsPending(sk) {
+  const state = npState(sk);
+  return state === 'not_registered' || state === 'changed' || state === 'other';
+}
+
+function updateNpSummary() {
+  const needing = allShopkeepers.filter(sk => sk.needs_warehouse !== false);
+  const done = needing.filter(sk => npState(sk) === 'registered').length;
+  const el = document.getElementById('np-registered-line');
+  if (el) el.textContent = `Registered: ${done} of ${needing.length} shops` + (done < needing.length ? ` (${needing.length - done} pending)` : '');
+}
+
+function renderNimbusCell(sk) {
+  if (sk.needs_warehouse === false) return npBadge(sk);
+  const registered = npState(sk) === 'registered';
+  return `
+    <div class="np-cell">
+      ${npBadge(sk)}
+      <button class="btn btn-outline btn-sm" onclick="npToggle(${sk.id})">${registered ? 'Re-register NimbusPost pickup' : 'Register NimbusPost pickup'}</button>
+      <div class="np-box" id="np-box-${sk.id}">
+        <button class="btn btn-primary btn-sm" id="np-send-${sk.id}" onclick="npSendOtp(${sk.id})">Send OTPs to shopkeeper</button>
+        <div id="np-step2-${sk.id}" style="display:none;flex-direction:column;gap:6px">
+          <input class="form-control" id="np-otp-${sk.id}" maxlength="10" inputmode="numeric" autocomplete="one-time-code" placeholder="Pickup OTP (1st SMS)">
+          <input class="form-control" id="np-rto-otp-${sk.id}" maxlength="10" inputmode="numeric" autocomplete="off" placeholder="Return (RTO) OTP (2nd SMS)">
+          <button class="btn btn-primary btn-sm" id="np-verify-${sk.id}" onclick="npVerifyOtp(${sk.id})">Verify &amp; register</button>
+        </div>
+        <div class="np-msg" id="np-msg-${sk.id}"></div>
+      </div>
+    </div>`;
+}
+
+function npMsg(id, text, kind) {
+  const el = document.getElementById(`np-msg-${id}`);
+  if (!el) return;
+  el.textContent = text || '';
+  el.className = 'np-msg' + (kind ? ' ' + kind : '');
+}
+
+function npToggle(id) {
+  const box = document.getElementById(`np-box-${id}`);
+  if (box) box.classList.toggle('open');
+}
+
+async function npSendOtp(id) {
+  const btn = document.getElementById(`np-send-${id}`);
+  btn.disabled = true;
+  npMsg(id, 'Sending OTP...');
+  try {
+    const r = await apiFetch(`/api/shopkeepers/${id}/nimbuspost/send-otp`, { method: 'POST' });
+    npMsg(id, (r.message || 'OTPs sent.') + ' Ask the shopkeeper to read out both codes.', 'ok');
+    const step2 = document.getElementById(`np-step2-${id}`);
+    step2.style.display = 'flex';
+    btn.textContent = 'Resend OTPs';
+    document.getElementById(`np-otp-${id}`).focus();
+  } catch (e) {
+    npMsg(id, e.message || 'Failed to send OTP', 'err');
+  }
+  btn.disabled = false;
+}
+
+async function npVerifyOtp(id) {
+  const otp = document.getElementById(`np-otp-${id}`).value.trim();
+  const rto_otp = document.getElementById(`np-rto-otp-${id}`).value.trim();
+  if (!otp || !rto_otp) { npMsg(id, 'Type both OTPs (pickup and return) first', 'err'); return; }
+  const btn = document.getElementById(`np-verify-${id}`);
+  btn.disabled = true;
+  npMsg(id, 'Verifying and registering...');
+  try {
+    const r = await apiFetch(`/api/shopkeepers/${id}/nimbuspost/verify-otp`, {
+      method: 'POST', body: JSON.stringify({ otp, rto_otp }),
+    });
+    showToast(r.usable ? 'NimbusPost pickup registered! ✅' : (r.message || 'Warehouse saved'), r.usable ? undefined : 'warning');
+    loadShopkeepers();
+    return;
+  } catch (e) {
+    npMsg(id, e.message || 'Verification failed', 'err');
+  }
+  btn.disabled = false;
 }
 
 function openModal() {
