@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/nimbuspost")
 admin_router = APIRouter()
 
-LOW_WALLET_RUPEES = 300
+LOW_WALLET_RUPEES = 100
 
 POLL_BATCH_SIZE = 100          # awbs per track_bulk call (NimbusPost max)
 POLL_MAX_ORDERS = 1000         # per pass -> at most 10 requests

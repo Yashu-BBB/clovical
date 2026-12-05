@@ -654,14 +654,14 @@ def track_shipment(awb: str) -> dict | None:
 # ─── Wallet ─────────────────────────────────────────────────────────────────
 
 def get_wallet_balance() -> dict:
-    """GET /v2/wallet/balance. The API reports paise; this returns rupees."""
+    """GET /v2/wallet/balance. usable_balance is already in rupees."""
     try:
         res = _request("GET", "/v2/wallet/balance")
         if not res["ok"]:
             return _fail(res["error_code"], res["error"])
         raw = _find_key(res.get("data"), "usable_balance", "usableBalance")
         try:
-            rupees = round(float(raw) / 100.0, 2)
+            rupees = round(float(raw), 2)
         except (TypeError, ValueError):
             return _fail("BAD_RESPONSE", "Wallet response had no usable_balance")
         return {"ok": True, "usable_balance_rupees": rupees}
