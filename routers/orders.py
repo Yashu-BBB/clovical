@@ -3,9 +3,8 @@ import uuid
 import asyncio
 import base64
 import logging
-import requests
 from typing import Literal
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, Request, HTTPException, Depends, UploadFile, File
 from pydantic import BaseModel, Field
 from slowapi import Limiter
@@ -13,7 +12,10 @@ from slowapi.util import get_remote_address
 from utils.db import supabase_admin, run_query, run_blocking
 from utils.auth_utils import require_admin, require_shopkeeper, require_customer
 from utils.captcha import verify_turnstile
-from utils.nimbuspost import create_shipment
+from utils.nimbuspost import (
+    create_shipment, schedule_pickup, get_label_pdf,
+    is_configured as nimbuspost_is_configured,
+)
 from utils.label_generator import build_shopkeeper_package_pdf
 from utils.cache import cache_get, cache_set, cache_delete, two_layer_get, two_layer_set, mem_clear_pattern, cache_clear_pattern
 from utils.notifications import notify_admins, notify_shopkeeper, notify_customer, check_out_of_stock
@@ -54,6 +56,11 @@ class OrderRequest(BaseModel):
     customer_address: str = Field("", max_length=500)
     customer_city: str = Field(..., max_length=100)
     customer_pincode: str = Field(..., max_length=6, min_length=6)
+    # NimbusPost cannot book a shipment without the delivery state. Declared
+    # optional HERE (default "") only so an old/cached checkout page that does
+    # not send it gets a clear 400 from create_order() instead of a raw 422;
+    # create_order() rejects an empty or unknown value.
+    customer_state: str = Field("", max_length=60)
     # The whole cart, not just one product — every distinct product/size/
     # colour line the customer had in their cart at checkout. Each line
     # becomes its own order row(s) below (see create_order()), all sharing
@@ -89,7 +96,67 @@ class PackingStatusUpdate(BaseModel):
     packing_status: Literal["unpacked", "packed", "shipped"]
 
 
+# ─── Indian states / union territories (customer_state) ────────────────────
+# Canonical spellings stored on orders.customer_state and sent to NimbusPost.
+# TODO: confirm NimbusPost accepts exactly these spellings (esp. "Delhi",
+# "Odisha", "Jammu and Kashmir", "Dadra and Nagar Haveli and Daman and Diu").
+INDIAN_STATES_AND_UTS = [
+    "Andhra Pradesh", "Arunachal Pradesh", "Assam", "Bihar", "Chhattisgarh",
+    "Goa", "Gujarat", "Haryana", "Himachal Pradesh", "Jharkhand", "Karnataka",
+    "Kerala", "Madhya Pradesh", "Maharashtra", "Manipur", "Meghalaya", "Mizoram",
+    "Nagaland", "Odisha", "Punjab", "Rajasthan", "Sikkim", "Tamil Nadu",
+    "Telangana", "Tripura", "Uttar Pradesh", "Uttarakhand", "West Bengal",
+    # Union territories
+    "Andaman and Nicobar Islands", "Chandigarh",
+    "Dadra and Nagar Haveli and Daman and Diu", "Delhi", "Jammu and Kashmir",
+    "Ladakh", "Lakshadweep", "Puducherry",
+]
+_STATE_LOOKUP = {" ".join(s_.lower().split()): s_ for s_ in INDIAN_STATES_AND_UTS}
+
+
+def normalize_indian_state(value: str | None) -> str | None:
+    """Returns the canonical state/UT name for `value` (case/space-insensitive),
+    or None if it isn't a recognised Indian state or union territory."""
+    key = " ".join((value or "").lower().split())
+    return _STATE_LOOKUP.get(key)
+
+
 # ─── NimbusPost auto-ship helpers ──────────────────────────────────────────
+
+# Creation attempts (auto-ship / retry pass) stop after this many failures;
+# the admin can still click "Create Shipment" manually after that.
+NIMBUSPOST_MAX_ATTEMPTS = 5
+# Extra tries allowed for the post-booking steps (pickup / label) on top of
+# NIMBUSPOST_MAX_ATTEMPTS, so a permanently failing step cannot spend the
+# 60-requests/minute API budget forever.
+NIMBUSPOST_MAX_STEP_RETRIES = 10
+# Label download is retried inline this many times before the retry pass takes over.
+NIMBUSPOST_LABEL_FETCH_TRIES = 3
+# The retry pass ignores shipments booked longer ago than this.
+NIMBUSPOST_RETRY_WINDOW_DAYS = 14
+# Max orders handled per category in a single retry pass.
+NIMBUSPOST_RETRY_BATCH = 25
+
+# NimbusPost order_status values after which pickup/label retries make no sense.
+_NIMBUSPOST_DEAD_STATUSES = {
+    "cancelled", "cancellation_requested", "delivered", "lost", "damaged",
+    "rto_initiated", "rto_in_transit", "rto_out_for_delivery", "rto_undelivered",
+    "rto_delivered", "rto_acknowledged", "rto_lost", "rto_damaged",
+}
+
+# Orders whose post-booking steps are running right now in THIS process (the
+# original background task or the retry pass), so the two never overlap.
+_POSTBOOKING_IN_FLIGHT: set[str] = set()
+
+
+def _short_error(result: dict | None) -> str:
+    """Admin-safe one-liner from a failed Part-1 result dict, with the error code."""
+    result = result or {}
+    code = result.get("error_code") or "UNKNOWN"
+    text = result.get("error") or "NimbusPost call failed"
+    return f"{code}: {text}"[:500]
+
+
 
 async def _is_auto_ship_enabled() -> bool:
     """Reads the nimbuspost_auto_mode toggle from the settings table."""
@@ -263,7 +330,7 @@ async def _mark_package_pdf_status(order_id: str, status: str):
         logger.error(f"Failed to record package_pdf_status={status} for order {order_id}: {e}", exc_info=True)
 
 
-async def _generate_shopkeeper_package_pdf(order: dict, shopkeeper: dict, nimbuspost_label_bytes: bytes | None):
+async def _generate_shopkeeper_package_pdf(order: dict, shopkeeper: dict, nimbuspost_label_bytes: bytes | None) -> bool:
     """
     Builds the 2-page shopkeeper PDF (product photo + either NimbusPost's
     untouched label or our own fallback slip) and STORES it on the order —
@@ -284,10 +351,23 @@ async def _generate_shopkeeper_package_pdf(order: dict, shopkeeper: dict, nimbus
 
     Never raises — a PDF-generation failure must never block order/shipment
     processing. Building (reportlab/pypdf + an image fetch) is blocking
-    work, so it runs off the event loop.
+    work, so it runs off the event loop. Returns True if a PDF is stored
+    and ready, False if the build failed.
     """
     order_id = order.get("id")
     try:
+        # A fallback build (no label bytes) must never overwrite a PDF that was
+        # already built from NimbusPost's real label (e.g. a slow fire-and-forget
+        # fallback finishing after the real one).
+        if not nimbuspost_label_bytes and order_id:
+            cur = await run_query(
+                supabase_admin.table("orders")
+                .select("nimbuspost_label_ok,package_pdf_status").eq("id", order_id).maybe_single()
+            )
+            row = (cur.data if cur else None) or {}
+            if row.get("nimbuspost_label_ok") and row.get("package_pdf_status") == "ready":
+                logger.info(f"Order {order_id} already has a package PDF with the real label — skipping fallback build")
+                return True
         pdf_bytes = await run_blocking(build_shopkeeper_package_pdf, order, shopkeeper, nimbuspost_label_bytes)
         b64 = base64.b64encode(pdf_bytes).decode()
         await run_query(
@@ -299,9 +379,11 @@ async def _generate_shopkeeper_package_pdf(order: dict, shopkeeper: dict, nimbus
             }).eq("id", order_id)
         )
         logger.info(f"Package PDF generated & queued for shopkeeper pickup: order {order_id}")
+        return True
     except Exception as e:
         logger.warning(f"Shopkeeper package PDF generation failed for order {order_id}: {e}")
         await _mark_package_pdf_status(order_id, "failed")
+        return False
 
 
 def _fire_and_forget(coro, description: str):
@@ -373,17 +455,137 @@ async def _release_shipment_claim(order_id: str, status: str = "failed"):
         logger.error(f"Failed to release shipment claim for order {order_id}: {e}", exc_info=True)
 
 
+async def _record_shipment_failure(order_id: str, reason: str):
+    """Marks the order's shipment attempt as failed: shipping_status 'failed'
+    (which also releases the 'creating' claim), stores the reason for the admin
+    and bumps nimbuspost_attempts. Never raises."""
+    logger.warning(f"NimbusPost shipment FAILED for order {order_id}: {reason}")
+    try:
+        cur = await run_query(
+            supabase_admin.table("orders").select("nimbuspost_attempts").eq("id", order_id).maybe_single()
+        )
+        attempts = int(((cur.data if cur else None) or {}).get("nimbuspost_attempts") or 0) + 1
+        await run_query(
+            supabase_admin.table("orders").update({
+                "shipping_status": "failed",
+                "nimbuspost_error": reason,
+                "nimbuspost_attempts": attempts,
+            }).eq("id", order_id)
+        )
+    except Exception as e:
+        logger.error(f"Could not record shipment failure for order {order_id}: {e}", exc_info=True)
+        await _release_shipment_claim(order_id, "failed")
+
+
+async def _run_post_booking_steps(order: dict, shopkeeper: dict | None, do_pickup: bool, do_label: bool) -> dict:
+    """
+    Everything that follows a successful booking, runnable repeatedly (first
+    from the booking's background task, later from the retry pass):
+      1. pickup  — schedule_pickup(); sets nimbuspost_pickup_ok only if the
+                   courier actually accepted it (courier_scheduled true).
+      2. label   — get_label_pdf() (a couple of inline tries), then the REAL,
+                   untouched NimbusPost label becomes page 2 of the package PDF
+                   and nimbuspost_label_ok is set. If it can't be fetched, the
+                   fallback PDF is built (once) and nimbuspost_label_ok stays
+                   false so the retry pass fixes it later.
+    Never raises. The expiring NimbusPost label URL is never stored.
+    Returns {"pickup_ok": bool|None, "label_ok": bool|None} (None = step not run).
+    """
+    order_id = str(order.get("id"))
+    out = {"pickup_ok": None, "label_ok": None}
+    if order_id in _POSTBOOKING_IN_FLIGHT:
+        logger.info(f"Post-booking steps for order {order_id} already running — skipping overlap")
+        return out
+    _POSTBOOKING_IN_FLIGHT.add(order_id)
+    try:
+        shipment_id = order.get("nimbuspost_shipment_id")
+        if not shipment_id:
+            logger.warning(f"Order {order_id}: no nimbuspost_shipment_id — cannot schedule pickup / fetch label")
+            return out
+
+        if do_pickup:
+            try:
+                pr = await run_blocking(schedule_pickup, str(shipment_id))
+            except Exception as e:  # defensive: contract says it never raises
+                pr = {"ok": False, "error_code": "EXCEPTION", "error": str(e)}
+            if pr.get("ok") and pr.get("courier_scheduled"):
+                out["pickup_ok"] = True
+                await run_query(supabase_admin.table("orders").update({"nimbuspost_pickup_ok": True}).eq("id", order_id))
+                logger.info(f"Pickup scheduled for order {order_id}")
+            else:
+                out["pickup_ok"] = False
+                reason = _short_error(pr) if not pr.get("ok") else "courier declined the pickup request (courier_scheduled=false)"
+                logger.warning(f"Pickup NOT scheduled for order {order_id}: {reason} — retry pass will try again")
+
+        if do_label:
+            label_bytes = None
+            last_reason = ""
+            for attempt in range(1, NIMBUSPOST_LABEL_FETCH_TRIES + 1):
+                try:
+                    lr = await run_blocking(get_label_pdf, str(shipment_id))
+                except Exception as e:
+                    lr = {"ok": False, "error_code": "EXCEPTION", "error": str(e)}
+                pdf = lr.get("pdf_bytes") if lr.get("ok") else None
+                if pdf and pdf.startswith(b"%PDF"):
+                    label_bytes = pdf
+                    break
+                last_reason = _short_error(lr) if not lr.get("ok") else "NimbusPost returned a non-PDF label"
+                logger.warning(f"Label fetch {attempt}/{NIMBUSPOST_LABEL_FETCH_TRIES} failed for order {order_id}: {last_reason}")
+                if attempt < NIMBUSPOST_LABEL_FETCH_TRIES:
+                    await asyncio.sleep(2 * attempt)
+
+            if shopkeeper is None and order.get("shopkeeper_id"):
+                try:
+                    skr = await run_query(supabase_admin.table("shopkeepers").select("*").eq("id", order["shopkeeper_id"]).single())
+                    shopkeeper = skr.data
+                except Exception as e:
+                    logger.warning(f"Could not load shopkeeper for order {order_id}: {e}")
+            shopkeeper = shopkeeper or {}
+
+            if label_bytes:
+                built = await _generate_shopkeeper_package_pdf(order, shopkeeper, label_bytes)
+                out["label_ok"] = bool(built)
+                if built:
+                    await run_query(supabase_admin.table("orders").update({"nimbuspost_label_ok": True}).eq("id", order_id))
+                    logger.info(f"Package PDF with NimbusPost label ready for order {order_id}")
+                else:
+                    logger.warning(f"Order {order_id}: label fetched but package PDF build failed — retry pass will try again")
+            else:
+                out["label_ok"] = False
+                await run_query(supabase_admin.table("orders").update({"nimbuspost_label_ok": False}).eq("id", order_id))
+                # Fallback slip (photo + our own details) so the shopkeeper has
+                # something to download; skipped if a PDF already exists.
+                cur = await run_query(supabase_admin.table("orders").select("package_pdf_status").eq("id", order_id).maybe_single())
+                if ((cur.data if cur else None) or {}).get("package_pdf_status") != "ready":
+                    await _generate_shopkeeper_package_pdf(order, shopkeeper, None)
+                logger.warning(f"Order {order_id}: NimbusPost label unavailable ({last_reason}) — fallback PDF used, retry pass will fix")
+        return out
+    except Exception as e:
+        logger.error(f"Post-booking steps failed for order {order_id}: {e}", exc_info=True)
+        return out
+    finally:
+        _POSTBOOKING_IN_FLIGHT.discard(order_id)
+
+
 async def create_shipment_for_order(order: dict) -> dict | None:
     """
-    Fetches the order's shopkeeper and calls NimbusPost to create a
-    shipment, then persists the returned AWB/courier/label on the order and
-    builds the shopkeeper's package PDF (product photo + NimbusPost's
-    official label) for download from the admin/shopkeeper panel.
+    Books a NimbusPost shipment (create + book in one call) for one order and
+    persists the outcome. Shared by auto-ship (prepaid, via
+    auto_ship_if_eligible), the admin "Create Shipment" click (routers/admin.py)
+    and the retry pass.
 
-    Shared between the auto-ship flow here and the manual "Create Shipment"
-    admin endpoint in routers/admin.py. Returns the NimbusPost result dict
-    on success, or None on failure/duplicate-skip (never raises — shipment
-    failures must never block the rest of the order flow).
+    Returns the create_shipment() result dict on success, or None on
+    failure / duplicate-skip. NEVER raises — shipment failures must never block
+    the order or payment flow. On failure the reason is logged AND stored in
+    orders.nimbuspost_error (shipping_status 'failed', nimbuspost_attempts + 1).
+
+    Duplicate protection is unchanged: _claim_shipment() atomically flips
+    shipping_status to 'creating' only if there is no AWB and nobody else holds
+    the claim; _release_shipment_claim / _record_shipment_failure release it.
+
+    After the booking is saved, a background task schedules pickup if the
+    booking did not already, downloads NimbusPost's official label PDF and
+    builds the shopkeeper package PDF (page 1 photo, page 2 the label).
     """
     order_id = order.get("id")
     try:
@@ -405,21 +607,27 @@ async def create_shipment_for_order(order: dict) -> dict | None:
             logger.info(f"Order {order_id} shipment already created or in progress elsewhere — skipping duplicate attempt")
             return None
 
+        # Work from the fresh row (the caller's dict may be stale) so the
+        # payload carries customer_state / payment_type / fees exactly as stored.
+        try:
+            fresh = await run_query(supabase_admin.table("orders").select("*").eq("id", order_id).single())
+            if fresh.data:
+                order = fresh.data
+        except Exception as e:
+            logger.warning(f"Could not re-read order {order_id} before shipping, using caller's copy: {e}")
+
         shopkeeper_id = order.get("shopkeeper_id")
         if not shopkeeper_id:
-            logger.warning(f"Order {order_id} has no shopkeeper_id — cannot create shipment")
-            await _release_shipment_claim(order_id, "failed")
+            await _record_shipment_failure(order_id, "NO_SHOPKEEPER: order has no shopkeeper_id")
             return None
 
         sk_res = await run_query(supabase_admin.table("shopkeepers").select("*").eq("id", shopkeeper_id).single())
         shopkeeper = sk_res.data
         if not shopkeeper or not shopkeeper.get("address"):
-            logger.warning(f"Shopkeeper {shopkeeper_id} has no registered address — cannot create shipment for order {order_id}")
-            await _release_shipment_claim(order_id, "failed")
+            await _record_shipment_failure(order_id, "NO_SHOPKEEPER_ADDRESS: the shop has no registered pickup address")
             # No NimbusPost label possible without an address — build the
             # fallback package PDF instead, so the shopkeeper still has the
             # photo + order details ready to download whenever they need it.
-            # Fire-and-forget so a slow image fetch doesn't hold up the caller.
             if shopkeeper:
                 _fire_and_forget(
                     _generate_shopkeeper_package_pdf(order, shopkeeper, None),
@@ -427,54 +635,134 @@ async def create_shipment_for_order(order: dict) -> dict | None:
                 )
             return None
 
-        result = await run_blocking(create_shipment, order, shopkeeper)
-        if not result:
-            await _release_shipment_claim(order_id, "failed")
-            _fire_and_forget(
-                _generate_shopkeeper_package_pdf(order, shopkeeper, None),
-                f"package PDF for order {order_id} (NimbusPost shipment failed)",
+        if not (order.get("customer_state") or "").strip():
+            await _record_shipment_failure(
+                order_id,
+                "INVALID_INPUT: customer state is missing on this order (it was placed before the state field existed) — add it to the order and retry",
             )
             return None
 
-        await run_query(
-            supabase_admin.table("orders").update({
-                "nimbuspost_awb": result["awb"],
-                "tracking_id": result["awb"],
-                "courier_name": result["courier_name"],
-                "label_url": result["label_url"],
-                "nimbuspost_shipment_id": result["shipment_id"],
-                "shipping_status": "created",
-                "status": "shipped",
-            }).eq("id", order_id)
-        )
+        payload = {
+            "id": order["id"],
+            "customer_name": order.get("customer_name"),
+            "customer_phone": order.get("customer_phone"),
+            "customer_address": order.get("customer_address"),
+            "customer_city": order.get("customer_city"),
+            "customer_state": order.get("customer_state"),
+            "customer_pincode": order.get("customer_pincode"),
+            "product_name": order.get("product_name"),
+            "payment_type": order.get("payment_type"),
+            "our_price": order.get("our_price"),
+            "delivery_fee": order.get("delivery_fee") or 0,
+            "shopkeeper_code": order.get("shopkeeper_code"),
+        }
+        if order.get("customer_email"):
+            payload["customer_email"] = order["customer_email"]
+
+        try:
+            result = await run_blocking(create_shipment, payload, shopkeeper)
+        except Exception as e:  # defensive: contract says it never raises
+            result = {"ok": False, "error_code": "EXCEPTION", "error": str(e)}
+
+        if not result or not result.get("ok"):
+            await _record_shipment_failure(order_id, _short_error(result))
+            cur_pdf = await run_query(supabase_admin.table("orders").select("package_pdf_status").eq("id", order_id).maybe_single())
+            if ((cur_pdf.data if cur_pdf else None) or {}).get("package_pdf_status") != "ready":
+                _fire_and_forget(
+                    _generate_shopkeeper_package_pdf(order, shopkeeper, None),
+                    f"package PDF for order {order_id} (NimbusPost shipment failed)",
+                )
+            return None
+
+        pickup_generated = bool(result.get("pickup_generated"))
+        try:
+            await run_query(
+                supabase_admin.table("orders").update({
+                    "nimbuspost_awb": result["awb"],
+                    "tracking_id": result["awb"],
+                    "courier_name": result.get("courier_name"),
+                    "nimbuspost_shipment_id": str(result["shipment_id"]),
+                    "tracking_url": result.get("tracking_url"),
+                    "nimbuspost_edd": result.get("edd"),
+                    "shipping_status": "created",
+                    "nimbuspost_error": None,
+                    "nimbuspost_pickup_ok": pickup_generated,
+                    "nimbuspost_label_ok": False,
+                }).eq("id", order_id)
+            )
+        except Exception as e:
+            # The courier already booked it (and charged the wallet). Log the AWB
+            # loudly; the retry pass's next create_shipment() call gets a 409
+            # CONFLICT and recovers the same AWB by order_number.
+            logger.error(
+                f"NimbusPost BOOKED order {order_id} (AWB {result.get('awb')}) but saving it failed: {e}",
+                exc_info=True,
+            )
+            await _record_shipment_failure(order_id, f"SAVE_FAILED: booked AWB {result.get('awb')} but DB write failed")
+            return None
 
         logger.info(f"NimbusPost shipment created for order {order_id}: AWB {result['awb']}")
 
-        # From here on, everything is best-effort background work that
-        # shouldn't hold up the caller (the admin's "Ship" click, or the
-        # auto-ship trigger) now that the shipment itself is confirmed
-        # created. Runs in the background; failures are logged, not raised.
-        async def _build_package_pdf_after_ship():
-            # Fetch NimbusPost's own official label and merge it (untouched —
-            # never edited, so the barcode/AWB stays valid) with our product
-            # photo page, then build+store the combined PDF for the
-            # admin/shopkeeper to download later — not send it anywhere.
-            label_bytes = None
-            if result.get("label_url"):
-                try:
-                    label_resp = await run_blocking(requests.get, result["label_url"], timeout=15)
-                    label_resp.raise_for_status()
-                    label_bytes = label_resp.content
-                except Exception as e:
-                    logger.warning(f"Could not fetch NimbusPost label PDF for order {order_id}: {e}")
-            await _generate_shopkeeper_package_pdf(order, shopkeeper, label_bytes)
-
-        _fire_and_forget(_build_package_pdf_after_ship(), f"package PDF build for order {order_id}")
-
+        # Everything below is best-effort background work. The order's status is
+        # NOT moved to 'shipped' here any more: it follows the courier (pickup
+        # scan -> mark_order_shipped, delivery -> mark_order_delivered).
+        booked = dict(order)
+        booked.update({
+            "nimbuspost_awb": result["awb"],
+            "nimbuspost_shipment_id": str(result["shipment_id"]),
+            "courier_name": result.get("courier_name"),
+        })
+        _fire_and_forget(
+            _run_post_booking_steps(booked, shopkeeper, do_pickup=not pickup_generated, do_label=True),
+            f"post-booking steps for order {order_id}",
+        )
         return result
     except Exception as e:
         logger.error(f"create_shipment_for_order failed for order {order_id}: {e}", exc_info=True)
-        await _release_shipment_claim(order_id, "failed")
+        await _record_shipment_failure(order_id, f"EXCEPTION: {e}")
+        return None
+
+
+async def auto_ship_if_eligible(order_id: str) -> dict | None:
+    """
+    Auto-ship trigger for PREPAID orders (called from the Cashfree webhook once
+    payment is recorded). Creates a shipment only if ALL are true: not
+    self-ship, no AWB yet, payment_type is not 'cod', payment is verified,
+    the order is not cancelled/refunded, NimbusPost is configured and the
+    nimbuspost_auto_mode setting is 'true'. Otherwise logs ONE line naming the
+    check that failed. COD orders are never auto-created — the admin's "Create
+    Shipment" click does those. Never raises.
+    """
+    try:
+        res = await run_query(supabase_admin.table("orders").select("*").eq("id", order_id).maybe_single())
+        order = res.data if res else None
+        if not order:
+            logger.info(f"auto-ship skipped for {order_id}: order not found")
+            return None
+        if order_is_self_ship(order):
+            logger.info(f"auto-ship skipped for {order_id}: self-ship order")
+            return None
+        if order.get("nimbuspost_awb"):
+            logger.info(f"auto-ship skipped for {order_id}: already has an AWB")
+            return None
+        if order.get("payment_type") == "cod":
+            logger.info(f"auto-ship skipped for {order_id}: COD orders are shipped by the admin click only")
+            return None
+        if order.get("payment_status") != "verified":
+            logger.info(f"auto-ship skipped for {order_id}: payment not verified (payment_status={order.get('payment_status')})")
+            return None
+        if order.get("status") in ("cancelled", "refunded"):
+            logger.info(f"auto-ship skipped for {order_id}: order is {order.get('status')}")
+            return None
+        if not nimbuspost_is_configured():
+            logger.info(f"auto-ship skipped for {order_id}: NimbusPost API credentials not configured")
+            return None
+        if not await _is_auto_ship_enabled():
+            logger.info(f"auto-ship skipped for {order_id}: nimbuspost_auto_mode is off")
+            return None
+        return await create_shipment_for_order(order)
+    except Exception as e:
+        logger.error(f"auto_ship_if_eligible failed for order {order_id}: {e}", exc_info=True)
         return None
 
 
@@ -518,6 +806,17 @@ async def create_order(order: OrderRequest, request: Request, customer=Depends(r
             status_code=400,
             detail="Invalid pincode. Must be a valid 6-digit Indian pincode."
         )
+
+    # State / union territory (NimbusPost requires it; frontend validation can
+    # be bypassed). Stored in its canonical spelling.
+    state = normalize_indian_state(order.customer_state)
+    if not state:
+        raise HTTPException(
+            status_code=400,
+            detail="Please select your state / union territory." if not (order.customer_state or "").strip()
+                   else "Invalid state. Please choose your state from the list.",
+        )
+    order.customer_state = state
 
     # Total units across every cart line — this is what the item-count
     # delivery surcharge scales on, and also a sane cap so one checkout
@@ -737,6 +1036,7 @@ async def create_order(order: OrderRequest, request: Request, customer=Depends(r
                 "customer_phone": order.customer_phone,
                 "customer_address": order.customer_address,
                 "customer_city": order.customer_city,
+                "customer_state": order.customer_state,
                 "customer_pincode": order.customer_pincode,
                 "product_id": cart_item.product_id,
                 "product_name": prod["name"],
@@ -1349,6 +1649,10 @@ async def admin_attach_label(
                 detail="Label uploaded but the package PDF could not be built. Check the file and try again.",
             )
 
+        if order.get("nimbuspost_awb"):
+            # Real label is now in the PDF — stop the retry pass from redoing it.
+            await run_query(supabase_admin.table("orders").update({"nimbuspost_label_ok": True}).eq("id", order_id))
+
         logger.info(f"Manual NimbusPost label attached for order {order_id} by admin — package PDF ready")
         return {
             "success": True,
@@ -1364,136 +1668,225 @@ async def admin_attach_label(
         raise HTTPException(status_code=500, detail="Failed to attach label")
 
 
+async def _invalidate_order_caches():
+    await cache_delete("admin:dashboard")
+    await cache_delete("analytics:overview")
+    await cache_delete("orders:recent")
+
+
+_STATUS_COPY = {
+    "confirmed": ("Order confirmed ✅", "Your order for {product} has been confirmed and is being prepared."),
+    "shipped":   ("Order shipped 🚚", "Your order for {product} has shipped{tracking}."),
+    "delivered": ("Order delivered 📦", "Your order for {product} has been delivered. We hope you love it!"),
+}
+
+
+def _send_customer_status_notifications(order: dict, new_status: str, tracking_id: str | None = None):
+    """Customer push/in-app notification + SMS for a confirmed/shipped/delivered
+    transition. The ONE place these are fired for admin and courier-driven
+    changes alike. `order` must carry user_id, product_id, product_name,
+    customer_name, customer_phone."""
+    order_id = str(order.get("id"))
+    title, msg_template = _STATUS_COPY[new_status]
+    tracking_note = f" (tracking: {tracking_id})" if new_status == "shipped" and tracking_id else ""
+    message = msg_template.format(product=order.get("product_name") or "your item", tracking=tracking_note)
+    _fire_and_forget(
+        notify_customer(
+            order.get("user_id"), f"order_{new_status}", title, message,
+            link="/my-orders", order_id=order_id, product_id=order.get("product_id"),
+        ),
+        f"customer order_{new_status} notification for {order_id}",
+    )
+    if order.get("customer_phone"):
+        _fire_and_forget(
+            send_order_sms(
+                order["customer_phone"], f"order_{new_status}",
+                {"var1": order.get("customer_name", "") or "", "var2": order.get("product_name", "") or "",
+                 "var3": tracking_id or order_id[:8]},
+            ),
+            f"order_{new_status} SMS for {order_id}",
+        )
+
+
+async def mark_order_shipped(order_id: str, source: str) -> bool:
+    """
+    Idempotent. Moves an order to 'shipped' ONLY if it is currently pending or
+    confirmed (so never from shipped/delivered/cancelled/refunded), via a
+    conditional UPDATE — the side effects (customer notification + SMS, cache
+    invalidation) fire only when that UPDATE actually changed a row, so repeated
+    or concurrent calls do nothing extra. Returns True if it changed anything.
+    `source` is a short tag for the logs ("admin", "nimbuspost_webhook", ...).
+    Never raises.
+    """
+    try:
+        res = await run_query(
+            supabase_admin.table("orders").update({"status": "shipped"})
+            .eq("id", order_id).in_("status", ["pending", "confirmed"])
+        )
+        rows = res.data or []
+        if not rows:
+            logger.info(f"mark_order_shipped({order_id}, source={source}): no change (already shipped/final or not found)")
+            return False
+        order = rows[0]
+        logger.info(f"Order {order_id} marked shipped (source={source})")
+        await _invalidate_order_caches()
+        _send_customer_status_notifications(order, "shipped", order.get("tracking_id"))
+        return True
+    except Exception as e:
+        logger.error(f"mark_order_shipped({order_id}, source={source}) failed: {e}", exc_info=True)
+        return False
+
+
+async def mark_order_delivered(order_id: str, source: str) -> bool:
+    """
+    Idempotent. Moves an order to 'delivered' from pending/confirmed/shipped
+    (a missed intermediate scan must not block delivery), via a conditional
+    UPDATE that only matches while the order is not already delivered or
+    cancelled/refunded. Side effects — customer notification + SMS and cache
+    invalidation, which also makes the shopkeeper's earnings (counted from
+    status == 'delivered') and the customer's review eligibility (reviews need
+    status == 'delivered') take effect — fire only when that UPDATE changed a
+    row, so a repeated or concurrent call does nothing. Returns True if it
+    changed anything. Never raises.
+    """
+    try:
+        res = await run_query(
+            supabase_admin.table("orders").update({"status": "delivered"})
+            .eq("id", order_id).in_("status", ["pending", "confirmed", "shipped"])
+        )
+        rows = res.data or []
+        if not rows:
+            logger.info(f"mark_order_delivered({order_id}, source={source}): no change (already delivered/final or not found)")
+            return False
+        order = rows[0]
+        logger.info(f"Order {order_id} marked delivered (source={source})")
+        await _invalidate_order_caches()
+        await cache_clear_pattern("analytics:*")
+        _send_customer_status_notifications(order, "delivered", order.get("tracking_id"))
+        return True
+    except Exception as e:
+        logger.error(f"mark_order_delivered({order_id}, source={source}) failed: {e}", exc_info=True)
+        return False
+
+
+async def _fallback_package_pdf_if_needed(order_id: str, order: dict, label: str):
+    """Builds the fallback package PDF (no NimbusPost label) in the background
+    for an order whose shipment won't be created right now."""
+    try:
+        shopkeeper_id = order.get("shopkeeper_id")
+        if not shopkeeper_id:
+            logger.warning(f"Order {order_id} has no shopkeeper_id — skipping package PDF")
+            return
+        sk_res = await run_query(supabase_admin.table("shopkeepers").select("*").eq("id", shopkeeper_id).single())
+        shopkeeper = sk_res.data
+        if not shopkeeper:
+            logger.warning(f"Shopkeeper {shopkeeper_id} not found — skipping package PDF")
+            return
+        _fire_and_forget(
+            _generate_shopkeeper_package_pdf(order, shopkeeper, None),
+            f"package PDF for order {order_id} ({label})",
+        )
+    except Exception as e:
+        logger.warning(f"Shopkeeper package PDF failed for order {order_id}: {e}")
+
+
+async def apply_admin_order_update(order_id: str, update: StatusUpdate, build_fallback_pdf: bool = True, source: str = "admin") -> dict:
+    """
+    The admin status/field update, shared by PUT /admin/{order_id} below and by
+    POST /api/admin/orders/{id}/ship (routers/admin.py), which uses it to
+    confirm a pending order with exactly the same logic and side effects.
+    Raises HTTPException (404 if the order is missing). `build_fallback_pdf`
+    False skips the fallback package PDF on confirm — the /ship click passes it
+    because the real shipment (with NimbusPost's label) is created right after.
+    Never marks a payment verified unless update.payment_status says so.
+    """
+    current = await run_query(supabase_admin.table("orders").select("*").eq("id", order_id).single())
+    if not current.data:
+        raise HTTPException(status_code=404, detail="Order not found")
+    order = current.data
+
+    updates = {}
+    # shipped/delivered go through the shared idempotent functions below so
+    # there is ONE implementation of their side effects.
+    status_via_shared_fn = update.status in ("shipped", "delivered")
+    if update.status and not status_via_shared_fn:
+        updates["status"] = update.status
+    if update.tracking_id:
+        updates["tracking_id"] = update.tracking_id
+    if update.courier_name:
+        updates["courier_name"] = update.courier_name
+    if update.payment_status:
+        updates["payment_status"] = update.payment_status
+    if update.refund_status:
+        updates["refund_status"] = update.refund_status
+
+    # Admin setting the status to "cancelled" here is functionally the
+    # same reversal as the customer's own cancel_order() — restore the
+    # stock decremented at order creation, guarded by stock_restored so
+    # an order already cancelled (whether via this endpoint or the
+    # customer-facing one) never has its stock restored a second time.
+    if update.status == "cancelled" and order.get("status") != "cancelled" and not order.get("stock_restored"):
+        if await _restore_order_stock(order):
+            updates["stock_restored"] = True
+
+    if updates:
+        await run_query(supabase_admin.table("orders").update(updates).eq("id", order_id))
+    logger.info(f"Order status updated ({source}): {order_id}, {order['status']} → {update.status}")
+    await _invalidate_order_caches()
+
+    # ── shipped / delivered: shared idempotent functions (fresh tracking_id
+    #    was written just above, so the notification can quote it) ──
+    if status_via_shared_fn and update.status != order.get("status"):
+        fn = mark_order_shipped if update.status == "shipped" else mark_order_delivered
+        changed = await fn(order_id, source)
+        if not changed:
+            # The shared functions refuse to move an order out of a final/later
+            # state. The admin keeps full manual control, though: apply the
+            # change as a plain override, WITHOUT customer notifications.
+            await run_query(supabase_admin.table("orders").update({"status": update.status}).eq("id", order_id))
+            logger.warning(
+                f"Admin override on order {order_id}: {order.get('status')} → {update.status} "
+                f"(shared transition refused it; no customer notification sent)"
+            )
+            await _invalidate_order_caches()
+
+    # ── Customer notification on "confirmed" — created is already sent from
+    #    create_order(); shipped/delivered are sent by the shared functions
+    #    above, and only when the status actually changed (never re-notify on
+    #    an unrelated field edit). ──
+    if update.status == "confirmed" and update.status != order.get("status"):
+        _send_customer_status_notifications(order, "confirmed", update.tracking_id)
+
+    payment_type = order.get("payment_type")
+
+    if update.status == "confirmed" and payment_type == "upi" and update.payment_status == "verified":
+        # Build the shopkeeper's package PDF now only if auto-ship won't (it
+        # generates the PDF itself once the shipment exists).
+        if build_fallback_pdf and not await _is_auto_ship_enabled():
+            await _fallback_package_pdf_if_needed(order_id, order, "manual confirm, auto-ship off")
+
+    # COD orders are never auto-confirmed — they sit in "pending" until
+    # an admin confirms them here (or via the one-click /ship).
+    if update.status == "confirmed" and payment_type == "cod" and order.get("status") != "confirmed":
+        if build_fallback_pdf and not await _is_auto_ship_enabled():
+            await _fallback_package_pdf_if_needed(order_id, order, "manual confirm, COD, auto-ship off")
+
+    # NimbusPost auto-ship on the admin confirm path: only when payment is
+    # being verified on a confirmed order, auto-mode is on, and the order is
+    # NOT cash-on-delivery (COD is only ever shipped by the admin's click).
+    # auto_ship_if_eligible re-checks all of that against the saved row.
+    if (update.status == "confirmed"
+            and update.payment_status == "verified"
+            and payment_type != "cod"):
+        await auto_ship_if_eligible(order_id)
+
+    return {"success": True}
+
+
 @router.put("/admin/{order_id}")
 async def update_order(order_id: str, update: StatusUpdate, admin=Depends(require_admin)):
     try:
-        current = await run_query(supabase_admin.table("orders").select("*").eq("id", order_id).single())
-        if not current.data:
-            raise HTTPException(status_code=404, detail="Order not found")
-        order = current.data
-
-        updates = {}
-        if update.status:
-            updates["status"] = update.status
-        if update.tracking_id:
-            updates["tracking_id"] = update.tracking_id
-        if update.courier_name:
-            updates["courier_name"] = update.courier_name
-        if update.payment_status:
-            updates["payment_status"] = update.payment_status
-        if update.refund_status:
-            updates["refund_status"] = update.refund_status
-
-        # Admin setting the status to "cancelled" here is functionally the
-        # same reversal as the customer's own cancel_order() — restore the
-        # stock decremented at order creation, guarded by stock_restored so
-        # an order already cancelled (whether via this endpoint or the
-        # customer-facing one) never has its stock restored a second time.
-        if update.status == "cancelled" and order.get("status") != "cancelled" and not order.get("stock_restored"):
-            if await _restore_order_stock(order):
-                updates["stock_restored"] = True
-
-        await run_query(supabase_admin.table("orders").update(updates).eq("id", order_id))
-        logger.info(f"Order status updated: {order_id}, {order['status']} → {update.status}")
-
-        await cache_delete("admin:dashboard")
-        await cache_delete("analytics:overview")
-        await cache_delete("orders:recent")
-
-        # ── Customer notification on status transitions the customer cares
-        #    about — created is already sent from create_order(), so only
-        #    confirmed/shipped/delivered fire here, and only when the status
-        #    actually changed (never re-notify on an unrelated field edit,
-        #    e.g. just adding a tracking_id while status stays "shipped"). ──
-        if update.status and update.status != order.get("status") and update.status in ("confirmed", "shipped", "delivered"):
-            status_copy = {
-                "confirmed": ("Order confirmed ✅", "Your order for {product} has been confirmed and is being prepared."),
-                "shipped":   ("Order shipped 🚚", "Your order for {product} has shipped{tracking}."),
-                "delivered": ("Order delivered 📦", "Your order for {product} has been delivered. We hope you love it!"),
-            }
-            title, msg_template = status_copy[update.status]
-            tracking_note = f" (tracking: {update.tracking_id})" if update.status == "shipped" and update.tracking_id else ""
-            message = msg_template.format(product=order.get("product_name") or "your item", tracking=tracking_note)
-            customer_id = order.get("user_id")
-            _fire_and_forget(
-                notify_customer(
-                    customer_id, f"order_{update.status}", title, message,
-                    link="/my-orders", order_id=order_id, product_id=order.get("product_id"),
-                ),
-                f"customer order_{update.status} notification for {order_id}",
-            )
-            _fire_and_forget(
-                send_order_sms(
-                    order["customer_phone"], f"order_{update.status}",
-                    {"var1": order.get("customer_name", ""), "var2": order.get("product_name", ""),
-                     "var3": update.tracking_id or order_id[:8]},
-                ),
-                f"order_{update.status} SMS for {order_id}",
-            )
-
-        payment_type = order.get("payment_type")
-
-        if update.status == "confirmed" and payment_type == "upi" and update.payment_status == "verified":
-            # Build the shopkeeper's package PDF (product photo + either
-            # NimbusPost's label or our fallback slip) and store it, ready
-            # for the admin/shopkeeper to download — never sent automatically.
-            # If auto-ship is on, create_shipment_for_order() below generates
-            # it exactly once from there instead — doing it here too would
-            # duplicate it. If auto-ship is off, no shipment will ever be
-            # attempted automatically, so generate the fallback version now.
-            if not await _is_auto_ship_enabled():
-                try:
-                    shopkeeper_id = order.get("shopkeeper_id")
-                    if shopkeeper_id:
-                        sk_res = await run_query(supabase_admin.table("shopkeepers").select("*").eq("id", shopkeeper_id).single())
-                        shopkeeper = sk_res.data
-                        if shopkeeper:
-                            _fire_and_forget(
-                                _generate_shopkeeper_package_pdf(order, shopkeeper, None),
-                                f"package PDF for order {order_id} (manual confirm, auto-ship off)",
-                            )
-                        else:
-                            logger.warning(f"Shopkeeper {shopkeeper_id} not found — skipping package PDF")
-                    else:
-                        logger.warning(f"Order {order_id} has no shopkeeper_id — skipping package PDF")
-                except Exception as e:
-                    logger.warning(f"Shopkeeper package PDF failed for order {order_id}: {e}")
-
-        # COD orders are never auto-confirmed — they sit in "pending" until
-        # an admin confirms them here.
-        if update.status == "confirmed" and payment_type == "cod" and order.get("status") != "confirmed":
-            # Same as the UPI branch above: build the shopkeeper's package PDF
-            # now if auto-ship won't do it later. Previously this was missing
-            # entirely for COD, so COD orders never got a package PDF unless
-            # auto-ship happened to also be on with payment_status="verified".
-            if not await _is_auto_ship_enabled():
-                try:
-                    shopkeeper_id = order.get("shopkeeper_id")
-                    if shopkeeper_id:
-                        sk_res = await run_query(supabase_admin.table("shopkeepers").select("*").eq("id", shopkeeper_id).single())
-                        shopkeeper = sk_res.data
-                        if shopkeeper:
-                            _fire_and_forget(
-                                _generate_shopkeeper_package_pdf(order, shopkeeper, None),
-                                f"package PDF for order {order_id} (manual confirm, COD, auto-ship off)",
-                            )
-                        else:
-                            logger.warning(f"Shopkeeper {shopkeeper_id} not found — skipping package PDF")
-                    else:
-                        logger.warning(f"Order {order_id} has no shopkeeper_id — skipping package PDF")
-                except Exception as e:
-                    logger.warning(f"Shopkeeper package PDF failed for order {order_id}: {e}")
-
-        # NimbusPost auto-ship: only fires when payment is verified on a
-        # confirmed order and the auto-mode setting is turned on. In manual
-        # mode, admins trigger shipment creation from the Orders page instead.
-        if (update.status == "confirmed"
-                and update.payment_status == "verified"
-                and await _is_auto_ship_enabled()):
-            merged_order = {**order, **updates}
-            await create_shipment_for_order(merged_order)
-
-        return {"success": True}
+        return await apply_admin_order_update(order_id, update, source="admin")
     except HTTPException:
         raise
     except Exception as e:
@@ -1567,6 +1960,7 @@ async def shopkeeper_list_orders(status: str | None = None, shopkeeper=Depends(r
         q = (
             supabase_admin.table("orders")
             .select("id,product_name,product_image,size,color,shopkeeper_price,payment_type,payment_status,status,tracking_id,courier_name,package_pdf_status,packing_status,created_at,"
+                    "nimbuspost_awb,tracking_url,shipping_status,nimbuspost_label_ok,"
                     "delivery_mode,customer_name,customer_phone,customer_address,customer_city,customer_pincode")
             .eq("shopkeeper_id", shopkeeper["shopkeeper_id"])
             .order("created_at", desc=True)
@@ -1784,3 +2178,100 @@ async def shopkeeper_package_pdf(order_id: str, shopkeeper=Depends(require_shopk
     except Exception as e:
         logger.error(f"Shopkeeper package PDF fetch failed for order {order_id}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to fetch order data")
+
+# ─── NimbusPost retry pass ──────────────────────────────────────────────────
+
+async def retry_failed_shipments_once() -> int:
+    """
+    One pass of the NimbusPost retry logic; Part 3's background loop calls it
+    every 5 minutes (nothing here starts a loop). Returns how many orders were
+    retried.
+
+    A) Shipment creation — only when nimbuspost_auto_mode is on: PREPAID orders
+       with verified payment, not self-ship, no AWB yet, shipping_status null or
+       'failed' and nimbuspost_attempts below NIMBUSPOST_MAX_ATTEMPTS. COD orders
+       are NEVER picked up here: without an AWB they are only ever shipped by
+       the admin's click.
+    B) Missing follow-up steps on already-booked shipments (COD included, since
+       they have an AWB): pickup not confirmed (nimbuspost_pickup_ok false) and/or
+       label not obtained (nimbuspost_label_ok false). Only the missing step is
+       retried; when the label finally arrives the package PDF is rebuilt with it.
+       Bounded by NIMBUSPOST_MAX_STEP_RETRIES, a 14-day window, and skipped for
+       shipments NimbusPost reports as cancelled/delivered/RTO/lost.
+    The shipment claim (_claim_shipment) is respected for A, so a retry can never
+    double-book. Never raises.
+    """
+    retried = 0
+    handled_in_a: set[str] = set()   # booked in step A: their own background task does pickup/label
+    try:
+        if not nimbuspost_is_configured():
+            logger.info("NimbusPost retry pass skipped: API credentials not configured")
+            return 0
+
+        # ── A) creation retries (prepaid only, auto mode on) ──────────────
+        if await _is_auto_ship_enabled():
+            res = await run_query(
+                supabase_admin.table("orders").select("*")
+                .is_("nimbuspost_awb", "null")
+                .neq("payment_type", "cod")
+                .eq("payment_status", "verified")
+                .in_("status", ["pending", "confirmed"])
+                .order("created_at")
+                .limit(200)
+            )
+            todo = [
+                o for o in (res.data or [])
+                if o.get("shipping_status") in (None, "failed")
+                and not order_is_self_ship(o)
+                and int(o.get("nimbuspost_attempts") or 0) < NIMBUSPOST_MAX_ATTEMPTS
+            ][:NIMBUSPOST_RETRY_BATCH]
+            for o in todo:
+                logger.info(f"Retrying shipment creation for order {o['id']} (attempt {int(o.get('nimbuspost_attempts') or 0) + 1}/{NIMBUSPOST_MAX_ATTEMPTS})")
+                await create_shipment_for_order(o)   # claim-protected; never raises
+                handled_in_a.add(str(o["id"]))
+                retried += 1
+
+        # ── B) missing pickup / label on booked shipments ─────────────────
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=NIMBUSPOST_RETRY_WINDOW_DAYS)).isoformat()
+        res = await run_query(
+            supabase_admin.table("orders").select("*")
+            .not_.is_("nimbuspost_awb", "null")
+            .eq("shipping_status", "created")
+            .gte("created_at", cutoff)
+            .order("created_at")
+            .limit(200)
+        )
+        step_cap = NIMBUSPOST_MAX_ATTEMPTS + NIMBUSPOST_MAX_STEP_RETRIES
+        booked = []
+        for o in (res.data or []):
+            if o.get("status") in ("delivered", "cancelled", "refunded"):
+                continue
+            if (o.get("nimbuspost_status") or "") in _NIMBUSPOST_DEAD_STATUSES:
+                continue
+            if str(o["id"]) in handled_in_a or str(o["id"]) in _POSTBOOKING_IN_FLIGHT:
+                continue   # just booked / steps already running — don't overlap
+            if order_is_self_ship(o) or not o.get("nimbuspost_shipment_id"):
+                continue
+            need_pickup = not o.get("nimbuspost_pickup_ok")
+            need_label = not o.get("nimbuspost_label_ok")
+            if not (need_pickup or need_label):
+                continue
+            if int(o.get("nimbuspost_attempts") or 0) >= step_cap:
+                continue
+            booked.append((o, need_pickup, need_label))
+        for o, need_pickup, need_label in booked[:NIMBUSPOST_RETRY_BATCH]:
+            oid = str(o["id"])
+            logger.info(f"Retrying post-booking steps for order {oid} (pickup={need_pickup}, label={need_label})")
+            # Count this try so a permanently failing step eventually stops.
+            try:
+                await run_query(
+                    supabase_admin.table("orders")
+                    .update({"nimbuspost_attempts": int(o.get("nimbuspost_attempts") or 0) + 1}).eq("id", oid)
+                )
+            except Exception as e:
+                logger.warning(f"Could not bump nimbuspost_attempts for order {oid}: {e}")
+            await _run_post_booking_steps(o, None, do_pickup=need_pickup, do_label=need_label)
+            retried += 1
+    except Exception as e:
+        logger.error(f"retry_failed_shipments_once failed: {e}", exc_info=True)
+    return retried

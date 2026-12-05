@@ -1,14 +1,13 @@
 import logging
-import requests
 from fastapi import APIRouter, Request, Depends, HTTPException
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 from utils.db import supabase_admin, run_query, run_blocking
 from utils.auth_utils import get_admin_from_request, require_admin, hash_password
-from utils.nimbuspost import track_shipment, cancel_shipment, get_couriers, is_configured as nimbuspost_is_configured
+from utils.nimbuspost import track_bulk, cancel_shipment, get_label_pdf, diagnose, is_configured as nimbuspost_is_configured
 from utils.cache import (
     cache_get, cache_set, cache_delete, two_layer_get, two_layer_set,
     two_layer_clear_pattern, mem_delete,
@@ -274,11 +273,45 @@ async def get_shipment_label(order_id: str, admin=Depends(require_admin)):
         raise HTTPException(status_code=500, detail="Failed to fetch label")
 
 
+@router.get("/orders/{order_id}/label-pdf")
+async def get_shipment_label_pdf(order_id: str, admin=Depends(require_admin)):
+    """Streams NimbusPost's official label PDF, fetched fresh on every call
+    (their link expires, so none is stored). Opens in the browser tab."""
+    try:
+        res = await run_query(supabase_admin.table("orders").select("nimbuspost_shipment_id").eq("id", order_id).single())
+        order = res.data
+        if not order or not order.get("nimbuspost_shipment_id"):
+            raise HTTPException(status_code=404, detail="No NimbusPost shipment found for this order")
+        lr = await run_blocking(get_label_pdf, str(order["nimbuspost_shipment_id"]))
+        if not lr.get("ok") or not lr.get("pdf_bytes"):
+            logger.warning(f"Admin label download failed for order {order_id}: {lr.get('error_code')} {lr.get('error')}")
+            raise HTTPException(status_code=502, detail=f"Could not fetch the label from NimbusPost: {lr.get('error') or 'unknown error'}")
+        return Response(
+            content=lr["pdf_bytes"], media_type="application/pdf",
+            headers={"Content-Disposition": f'inline; filename="label_{order_id[:8]}.pdf"'},
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Label PDF fetch failed for order {order_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to fetch label")
+
+
 @router.post("/orders/{order_id}/ship")
 async def ship_order(order_id: str, admin=Depends(require_admin)):
+    """
+    The admin's ONE click ("Create Shipment"), used for COD orders (never
+    auto-created) and as a manual override for any other. It (a) confirms the
+    order if it is still pending — the exact same confirm logic and side
+    effects as the Orders-page status update, and WITHOUT marking payment as
+    verified — then (b) creates the NimbusPost shipment regardless of the
+    auto-mode toggle. Everything after that (pickup, label, package PDF,
+    status updates) is automatic. On failure it returns 502 with the stored
+    nimbuspost_error so the admin sees why.
+    """
     # Import here (not at module top) to avoid a circular import between
     # routers/admin.py and routers/orders.py
-    from routers.orders import create_shipment_for_order
+    from routers.orders import create_shipment_for_order, apply_admin_order_update, StatusUpdate
 
     try:
         res = await run_query(supabase_admin.table("orders").select("*").eq("id", order_id).single())
@@ -292,18 +325,38 @@ async def ship_order(order_id: str, admin=Depends(require_admin)):
         if order.get("nimbuspost_awb"):
             raise HTTPException(status_code=400, detail="Shipment already created for this order")
 
+        if order.get("status") in ("cancelled", "refunded", "delivered"):
+            raise HTTPException(status_code=400, detail=f"This order is {order.get('status')} — a shipment can't be created for it")
+
+        if order.get("payment_type") == "cashfree" and order.get("payment_status") != "verified":
+            raise HTTPException(status_code=400, detail="Online payment hasn't been received for this order yet, so it can't be shipped")
+
         if not nimbuspost_is_configured():
             raise HTTPException(status_code=400, detail="NimbusPost not configured")
 
-        result = await create_shipment_for_order(order)
+        # (a) confirm if still pending — shared helper, payment status untouched
+        if order.get("status") == "pending":
+            await apply_admin_order_update(order_id, StatusUpdate(status="confirmed"), build_fallback_pdf=False, source="admin_ship")
+
+        # (b) create the shipment (fresh row so the dict is current)
+        res = await run_query(supabase_admin.table("orders").select("*").eq("id", order_id).single())
+        result = await create_shipment_for_order(res.data)
+
         if not result:
+            row = (await run_query(
+                supabase_admin.table("orders").select("shipping_status,nimbuspost_awb,nimbuspost_error").eq("id", order_id).single()
+            )).data or {}
+            if row.get("nimbuspost_awb"):   # a concurrent attempt succeeded
+                return {"success": True, "awb": row["nimbuspost_awb"]}
+            if row.get("shipping_status") == "creating":
+                raise HTTPException(status_code=409, detail="A shipment attempt for this order is already in progress — wait a moment and check its shipping status")
             raise HTTPException(
                 status_code=502,
-                detail="Shipment creation failed, or a shipment attempt for this order was already in progress — check the order's shipping status and retry if it's still not 'created'"
+                detail=row.get("nimbuspost_error") or "Shipment creation failed — check the server logs",
             )
 
-        logger.info(f"Admin {admin['sub']} manually created shipment for order {order_id}: AWB {result['awb']}")
-        return {"success": True, **result}
+        logger.info(f"Admin {admin['sub']} created shipment for order {order_id}: AWB {result.get('awb')}")
+        return {"success": True, **{k: v for k, v in result.items() if k != "ok"}}
     except HTTPException:
         raise
     except Exception as e:
@@ -316,8 +369,8 @@ async def resend_package_pdf(order_id: str, admin=Depends(require_admin)):
     """
     Manually re-triggers shopkeeper package PDF GENERATION for one order —
     for when it's stuck at package_pdf_status='failed' or an admin just
-    wants to rebuild it. Re-fetches NimbusPost's label fresh from label_url
-    if the order already has one, so the barcode/AWB on page 2 is still
+    wants to rebuild it. Re-fetches NimbusPost's label fresh (by shipment id)
+    if the order already has a shipment, so the barcode/AWB on page 2 is still
     correct.
 
     This does NOT send anything anywhere — it only (re)builds the PDF and
@@ -343,15 +396,16 @@ async def resend_package_pdf(order_id: str, admin=Depends(require_admin)):
             raise HTTPException(status_code=404, detail="Shopkeeper not found")
 
         label_bytes = None
-        if order.get("label_url"):
-            try:
-                label_resp = await run_blocking(requests.get, order["label_url"], timeout=15)
-                label_resp.raise_for_status()
-                label_bytes = label_resp.content
-            except Exception as e:
-                logger.warning(f"Could not refetch NimbusPost label for resend on order {order_id}: {e}")
+        if order.get("nimbuspost_shipment_id"):
+            lr = await run_blocking(get_label_pdf, str(order["nimbuspost_shipment_id"]))
+            if lr.get("ok") and (lr.get("pdf_bytes") or b"").startswith(b"%PDF"):
+                label_bytes = lr["pdf_bytes"]
+            else:
+                logger.warning(f"Could not refetch NimbusPost label for resend on order {order_id}: {lr.get('error_code')} {lr.get('error')}")
 
         await _generate_shopkeeper_package_pdf(order, shopkeeper, label_bytes)
+        if label_bytes:
+            await run_query(supabase_admin.table("orders").update({"nimbuspost_label_ok": True}).eq("id", order_id))
 
         # Re-read so the caller sees the outcome (ready/failed) immediately.
         updated = await run_query(supabase_admin.table("orders").select("package_pdf_status").eq("id", order_id).single())
@@ -376,9 +430,11 @@ async def cancel_order_shipment(order_id: str, admin=Depends(require_admin)):
         if not order or not order.get("nimbuspost_awb"):
             raise HTTPException(status_code=404, detail="No NimbusPost shipment found for this order")
 
-        ok = await run_blocking(cancel_shipment, order["nimbuspost_awb"])
-        if not ok:
-            raise HTTPException(status_code=502, detail="NimbusPost cancellation failed — please retry")
+        result = await run_blocking(cancel_shipment, order["nimbuspost_awb"], "Cancelled by admin")
+        if not result.get("ok"):
+            reason = f"{result.get('error_code') or 'UNKNOWN'}: {result.get('error') or 'cancellation failed'}"
+            logger.warning(f"NimbusPost cancel failed for order {order_id}: {reason}")
+            raise HTTPException(status_code=502, detail=f"NimbusPost cancellation failed — {reason}")
 
         await run_query(supabase_admin.table("orders").update({"shipping_status": "cancelled"}).eq("id", order_id))
         logger.info(f"Admin {admin['sub']} cancelled shipment for order {order_id}")
@@ -393,16 +449,25 @@ async def cancel_order_shipment(order_id: str, admin=Depends(require_admin)):
 @router.get("/orders/{order_id}/track")
 async def track_order_shipment(order_id: str, admin=Depends(require_admin)):
     try:
-        res = await run_query(supabase_admin.table("orders").select("nimbuspost_awb").eq("id", order_id).single())
+        res = await run_query(supabase_admin.table("orders").select("nimbuspost_awb,tracking_url").eq("id", order_id).single())
         order = res.data
         if not order or not order.get("nimbuspost_awb"):
             raise HTTPException(status_code=404, detail="No NimbusPost shipment found for this order")
 
-        tracking = await run_blocking(track_shipment, order["nimbuspost_awb"])
-        if tracking is None:
-            raise HTTPException(status_code=502, detail="NimbusPost tracking unavailable right now — please retry")
+        result = await run_blocking(track_bulk, [order["nimbuspost_awb"]])
+        if not result.get("ok"):
+            logger.warning(f"Tracking lookup failed for order {order_id}: {result.get('error_code')} {result.get('error')}")
+            raise HTTPException(status_code=502, detail=f"NimbusPost tracking unavailable right now — {result.get('error') or 'please retry'}")
+        found = (result.get("found") or [None])[0]
+        if not found:
+            raise HTTPException(status_code=404, detail="NimbusPost has no tracking data for this AWB yet")
 
-        return tracking
+        return {
+            "status": found.get("order_status"),
+            "ship_status": found.get("ship_status"),
+            "edd": found.get("edd"),
+            "tracking_url": order.get("tracking_url"),
+        }
     except HTTPException:
         raise
     except Exception as e:
@@ -413,14 +478,13 @@ async def track_order_shipment(order_id: str, admin=Depends(require_admin)):
 @router.get("/nimbuspost/test-connection")
 async def test_nimbuspost_connection(admin=Depends(require_admin)):
     """
-    Diagnostic endpoint: confirms the Bearer auth (email+password login)
-    works end-to-end by hitting the courier-list endpoint. Separate from
-    pickup address registration, which uses different (static-key) auth
-    — use this to isolate whether an issue is auth-wide or specific to
-    the warehouse/pickup-address call.
+    Diagnostic endpoint: runs NimbusPost's step-by-step diagnose() (config
+    flags, couriers, wallet and warehouses calls with HTTP status / error
+    code / short body — never secrets) to show where an auth or setup
+    problem is.
     """
-    result = await run_blocking(get_couriers)
-    logger.info(f"NimbusPost connection test by admin {admin['sub']}: {result}")
+    result = await run_blocking(diagnose)
+    logger.info(f"NimbusPost connection test by admin {admin['sub']}: ok={result.get('ok')}")
     return result
 
 

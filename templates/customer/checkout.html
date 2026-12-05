@@ -701,6 +701,50 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
         </div>
 
         <div class="form-group">
+          <label class="form-label">State / Union Territory *</label>
+          <select class="form-control" id="customer_state" autocomplete="address-level1">
+            <option value="">Select your state</option>
+            <option value="Andhra Pradesh">Andhra Pradesh</option>
+            <option value="Arunachal Pradesh">Arunachal Pradesh</option>
+            <option value="Assam">Assam</option>
+            <option value="Bihar">Bihar</option>
+            <option value="Chhattisgarh">Chhattisgarh</option>
+            <option value="Goa">Goa</option>
+            <option value="Gujarat">Gujarat</option>
+            <option value="Haryana">Haryana</option>
+            <option value="Himachal Pradesh">Himachal Pradesh</option>
+            <option value="Jharkhand">Jharkhand</option>
+            <option value="Karnataka">Karnataka</option>
+            <option value="Kerala">Kerala</option>
+            <option value="Madhya Pradesh">Madhya Pradesh</option>
+            <option value="Maharashtra">Maharashtra</option>
+            <option value="Manipur">Manipur</option>
+            <option value="Meghalaya">Meghalaya</option>
+            <option value="Mizoram">Mizoram</option>
+            <option value="Nagaland">Nagaland</option>
+            <option value="Odisha">Odisha</option>
+            <option value="Punjab">Punjab</option>
+            <option value="Rajasthan">Rajasthan</option>
+            <option value="Sikkim">Sikkim</option>
+            <option value="Tamil Nadu">Tamil Nadu</option>
+            <option value="Telangana">Telangana</option>
+            <option value="Tripura">Tripura</option>
+            <option value="Uttar Pradesh">Uttar Pradesh</option>
+            <option value="Uttarakhand">Uttarakhand</option>
+            <option value="West Bengal">West Bengal</option>
+            <option value="Andaman and Nicobar Islands">Andaman and Nicobar Islands</option>
+            <option value="Chandigarh">Chandigarh</option>
+            <option value="Dadra and Nagar Haveli and Daman and Diu">Dadra and Nagar Haveli and Daman and Diu</option>
+            <option value="Delhi">Delhi</option>
+            <option value="Jammu and Kashmir">Jammu and Kashmir</option>
+            <option value="Ladakh">Ladakh</option>
+            <option value="Lakshadweep">Lakshadweep</option>
+            <option value="Puducherry">Puducherry</option>
+          </select>
+          <div class="form-error" id="err-state"></div>
+        </div>
+
+        <div class="form-group">
           <label class="form-label">Pincode *</label>
           <input class="form-control" id="customer_pincode"
             placeholder="6-digit pincode"
@@ -1311,6 +1355,11 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
         document.getElementById("err-city").textContent = "City is required";
         ok = false;
       }
+      if (!document.getElementById("customer_state").value) {
+        document.getElementById("customer_state").classList.add("error");
+        document.getElementById("err-state").textContent = "Please select your state";
+        ok = false;
+      }
       const pincode = document.getElementById("customer_pincode").value.trim();
       if (!/^[1-9][0-9]{5}$/.test(pincode)) {
         document.getElementById("customer_pincode").classList.add("error");
@@ -1398,6 +1447,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
         address_line2:    addressLine2,
         customer_address: combinedAddress,
         customer_city:    document.getElementById("customer_city").value.trim(),
+        customer_state:   document.getElementById("customer_state").value,
         customer_pincode: document.getElementById("customer_pincode").value.trim(),
         // The WHOLE cart, not just the first item — every distinct
         // product/size/colour line becomes its own order row(s) on the

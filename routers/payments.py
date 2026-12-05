@@ -62,12 +62,15 @@ Design notes
   of scope for this change. Until checkout_group_id/user_id are wired
   into order creation elsewhere, create-session has no orders to
   attach a payment to; this is expected, not a bug here.
-• WhatsApp confirmation messages, shopkeeper package-PDF generation,
-  and NimbusPost auto-ship are NOT triggered from this webhook. Those
-  live in routers/orders.py's admin status-update flow and are
-  intentionally left alone — this file only ever writes
-  payment_status/status columns, mirroring exactly what that flow
-  would set for a manually-confirmed prepaid order.
+• Auto-ship: once a payment is recorded as SUCCESS, the orders that THIS
+  event just flipped to verified are handed to routers/orders.py's
+  auto_ship_if_eligible() as background work (the webhook response is not
+  delayed). That function only ships when nimbuspost_auto_mode is on and the
+  order is prepaid / not self-ship / has no AWB; it never ships COD. Retried or
+  duplicate Cashfree deliveries flip zero rows, so they trigger nothing, and
+  create_shipment_for_order()'s claim blocks duplicate shipments on top of that.
+  WhatsApp messages are gone; the shopkeeper package PDF is built after the
+  shipment exists (routers/orders.py), not here.
 """
 import os
 import json
@@ -282,17 +285,41 @@ async def fetch_cashfree_payments(cf_order_id: str) -> list[dict] | None:
 # Shared processing — used by both the live webhook and /reconcile
 # ═══════════════════════════════════════════════════════════════════
 
+async def _auto_ship_orders(order_ids: list[str]):
+    """Background job: tries auto-ship for each newly paid order, one after
+    another (gentle on NimbusPost's rate limit). auto_ship_if_eligible never
+    raises and logs why it skips."""
+    from routers.orders import auto_ship_if_eligible  # lazy: orders.py imports this module
+    for oid in order_ids:
+        try:
+            await auto_ship_if_eligible(oid)
+        except Exception as e:
+            logger.error(f"Auto-ship after payment failed for order {oid}: {e}", exc_info=True)
+
+
 async def _mark_group_orders_paid(checkout_group_id: str):
+    """Marks the group's not-yet-verified orders paid+confirmed and kicks off
+    auto-ship ONLY for the rows this call actually changed, so a duplicate
+    webhook/reconcile (which changes nothing) triggers no side effects."""
     try:
-        await run_query(
+        res = await run_query(
             supabase_admin.table("orders")
             .update({"payment_status": "verified", "status": "confirmed"})
             .eq("checkout_group_id", checkout_group_id)
             .neq("payment_status", "verified")
         )
+        newly_paid = [r["id"] for r in (res.data or []) if r.get("id")]
         await cache_delete("orders:recent")
     except Exception as e:
         logger.error(f"Failed to mark orders paid for group {checkout_group_id}: {e}", exc_info=True)
+        return
+
+    if newly_paid:
+        try:
+            from routers.orders import _fire_and_forget  # lazy: avoids circular import
+            _fire_and_forget(_auto_ship_orders(newly_paid), f"auto-ship after payment for group {checkout_group_id}")
+        except Exception as e:
+            logger.error(f"Could not schedule auto-ship for group {checkout_group_id}: {e}", exc_info=True)
 
 
 async def _mark_group_orders_payment_failed(checkout_group_id: str):
