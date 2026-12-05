@@ -19,6 +19,12 @@
     /* At-a-glance marker for which orders still need a label attached
        manually vs which already have a package PDF built. */
     .label-badge { display:inline-block; margin-top:4px; white-space:nowrap; }
+    /* NimbusPost courier state (status / AWB / errors) inside the Shipping cell */
+    .np-info { margin-top:6px; padding-top:6px; border-top:1px dashed var(--border); display:flex; flex-direction:column; gap:3px; }
+    .np-info .np-line { font-size:0.72rem; color:var(--muted); word-break:break-all; }
+    .np-info .np-error { font-size:0.72rem; color:var(--danger,#C0392B); font-weight:600; word-break:break-word; }
+    .np-info .np-ndr { font-size:0.72rem; color:#B45309; word-break:break-word; }
+    .np-info .np-badges { display:flex; gap:4px; flex-wrap:wrap; }
     .btn-spinner {
       display: inline-block;
       width: 11px;
@@ -204,6 +210,62 @@ const STATUS_COLORS = { pending:'warning', confirmed:'primary', shipped:'primary
 const PACKING_COLORS = { unpacked:'muted', packed:'warning', shipped:'success' };
 let currentOrderId = null;
 
+// ─── NimbusPost courier state (set automatically by the webhook / poller) ──
+// [label, badge colour] per NimbusPost order_status (orders.nimbuspost_status).
+// Keep in sync with STATUS_LABELS in utils/nimbuspost_status.py.
+const NP_STATUS = {
+  created:['Created','muted'], booked:['Booked','primary'],
+  pickup_scheduled:['Pickup scheduled','primary'], pickup_rescheduled:['Pickup rescheduled','warning'],
+  out_for_pickup:['Out for pickup','primary'], pickup_pending:['Pickup pending','warning'],
+  pickup_failed:['Pickup failed','danger'], pickup_exception:['Pickup exception','danger'],
+  pickup_completed:['Picked up','primary'], in_transit:['In transit','primary'],
+  reached_at_destination:['Reached destination hub','primary'], out_for_delivery:['Out for delivery','primary'],
+  ndr:['Delivery failed (NDR)','warning'], exception:['Exception','warning'], delivered:['Delivered','success'],
+  rto_initiated:['RTO initiated','danger'], rto_in_transit:['RTO in transit','danger'],
+  rto_out_for_delivery:['RTO out for delivery','danger'], rto_undelivered:['RTO undelivered','danger'],
+  rto_delivered:['RTO delivered','danger'], rto_acknowledged:['RTO acknowledged','danger'],
+  rto_lost:['RTO lost','danger'], rto_damaged:['RTO damaged','danger'],
+  cancelled:['Cancelled','muted'], cancellation_requested:['Cancellation requested','warning'],
+  lost:['Lost','danger'], damaged:['Damaged','danger']
+};
+
+function safeHttpUrl(u) { return /^https?:\/\//i.test(u || '') ? u : null; }
+
+function nimbusInfo(o) {
+  const hasAny = o.nimbuspost_awb || o.nimbuspost_status || o.nimbuspost_error
+    || o.shipping_status === 'failed' || o.shipping_status === 'creating' || (o.nimbuspost_attempts || 0) > 0;
+  if (!hasAny) return '';
+  const parts = [];
+  if (o.nimbuspost_status) {
+    const [label, color] = NP_STATUS[o.nimbuspost_status] || [o.nimbuspost_status, 'muted'];
+    const when = o.nimbuspost_status_updated_at ? `Updated ${new Date(o.nimbuspost_status_updated_at).toLocaleString('en-IN')}` : '';
+    parts.push(`<div><span class="badge badge-${color}" title="${escapeHtml(when)}">🚚 ${escapeHtml(label)}</span></div>`);
+  } else if (o.nimbuspost_awb) {
+    parts.push(`<div><span class="badge badge-muted" title="No courier update received yet">🚚 Awaiting courier update</span></div>`);
+  }
+  if (o.shipping_status === 'failed') parts.push(`<div><span class="badge badge-danger">Shipment failed</span></div>`);
+  if (o.shipping_status === 'creating') parts.push(`<div><span class="badge badge-warning">Creating shipment…</span></div>`);
+  if (o.nimbuspost_awb) {
+    const url = safeHttpUrl(o.tracking_url);
+    parts.push(`<div class="np-line">AWB: <strong>${escapeHtml(o.nimbuspost_awb)}</strong>${url ? ` · <a href="${escapeHtml(url)}" target="_blank" rel="noopener" style="color:var(--primary)">Track ↗</a>` : ''}</div>`);
+    if (o.nimbuspost_edd) parts.push(`<div class="np-line">EDD: ${escapeHtml(String(o.nimbuspost_edd).slice(0, 10))}</div>`);
+    const badges = [];
+    if (typeof o.nimbuspost_pickup_ok === 'boolean')
+      badges.push(o.nimbuspost_pickup_ok
+        ? `<span class="badge badge-success" title="Pickup request accepted by the courier">Pickup ✓</span>`
+        : `<span class="badge badge-warning" title="Pickup not confirmed yet — it will be retried automatically">Pickup ✗</span>`);
+    if (typeof o.nimbuspost_label_ok === 'boolean')
+      badges.push(o.nimbuspost_label_ok
+        ? `<span class="badge badge-success" title="NimbusPost label downloaded">Label ✓</span>`
+        : `<span class="badge badge-warning" title="NimbusPost label not downloaded yet — it will be retried automatically">Label ✗</span>`);
+    if (badges.length) parts.push(`<div class="np-badges">${badges.join('')}</div>`);
+  }
+  if (o.nimbuspost_ndr_reason) parts.push(`<div class="np-ndr">⚠️ NDR: ${escapeHtml(o.nimbuspost_ndr_reason)}</div>`);
+  if (o.nimbuspost_error) parts.push(`<div class="np-error">❌ ${escapeHtml(o.nimbuspost_error)}</div>`);
+  if ((o.nimbuspost_attempts || 0) > 0) parts.push(`<div class="np-line">Attempts: ${Number(o.nimbuspost_attempts)}</div>`);
+  return `<div class="np-info">${parts.join('')}</div>`;
+}
+
 async function loadOrders() {
   const status = document.getElementById("filter-status").value;
   const url = `/api/orders/admin/all${status ? `?status=${status}` : ''}`;
@@ -283,7 +345,8 @@ async function loadOrders() {
           <br>
           ${o.package_pdf_status === 'ready'
             ? `<span class="badge badge-success label-badge" title="Package PDF is built — the shopkeeper can download it now">📦 Label attached</span>`
-            : `<span class="badge badge-warning label-badge" title="No package PDF yet — attach the NimbusPost label manually">⚠️ Label needed</span>`}`}
+            : `<span class="badge badge-warning label-badge" title="No package PDF yet — attach the NimbusPost label manually">⚠️ Label needed</span>`}
+          ${nimbusInfo(o)}`}
         </td>
         <td data-label="Packing" style="font-size:0.75rem">
           <span class="badge badge-${PACKING_COLORS[o.packing_status] || 'muted'}" title="Set by the shopkeeper — read-only here">${(o.packing_status || 'unpacked').replace(/^./, c => c.toUpperCase())}</span>

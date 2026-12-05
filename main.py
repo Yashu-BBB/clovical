@@ -18,6 +18,7 @@ import redis.asyncio as aioredis
 import os
 
 from routers import auth, products, orders, shopkeepers, admin, analytics, public, categories, shopkeeper_auth, shopkeeper_panel, product_requests, customer_auth, payments, notifications, cart, microsites_admin
+from routers import nimbuspost_webhook
 from routers.microsite_public import serve_microsite_host
 from utils.microsites import classify_host
 from utils.db import supabase_admin, run_query, run_blocking
@@ -48,6 +49,48 @@ HASH_SALT = os.getenv("SECRET_KEY", "salt")[:16]
 # block-list survives restarts and is shared across instances — see that
 # module's docstring for why.
 
+# ─── NimbusPost background jobs ────────────────────────────────────────────
+RETRY_SHIPMENTS_INTERVAL = 5 * 60    # retry_failed_shipments_once()
+NIMBUSPOST_POLL_INTERVAL = 15 * 60   # poll_nimbuspost_once() (webhook safety net)
+BACKGROUND_INITIAL_DELAY = 60        # let the app finish starting first
+
+
+async def _acquire_loop_lock(name: str, ttl: int) -> bool:
+    """Short SET NX lock so two replicas don't run the same pass at once.
+    No Redis (or Redis error) -> just run."""
+    try:
+        from utils import cache as cache_utils
+        client = cache_utils.redis_client
+        if client is None:
+            return True
+        return bool(await client.set(f"lock:nimbuspost:{name}", "1", nx=True, ex=ttl))
+    except Exception as e:
+        logger.warning(f"NimbusPost {name}: lock check failed, running anyway: {e}")
+        return True
+
+
+async def _nimbuspost_loop(name: str, interval: int, job):
+    """Runs `job` (an async callable) every `interval` seconds, forever.
+    Never dies: every exception is logged. Does nothing when NimbusPost
+    isn't configured. Stops cleanly on cancellation."""
+    try:
+        await asyncio.sleep(BACKGROUND_INITIAL_DELAY)
+        while True:
+            try:
+                from utils.nimbuspost import is_configured
+                if is_configured() and await _acquire_loop_lock(name, max(30, int(interval * 0.8))):
+                    result = await job()
+                    logger.info(f"NimbusPost {name}: pass finished ({result})")
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                logger.error(f"NimbusPost {name}: pass failed: {e}", exc_info=True)
+            await asyncio.sleep(interval)
+    except asyncio.CancelledError:
+        logger.info(f"NimbusPost {name}: loop stopped")
+        raise
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await init_redis()
@@ -60,8 +103,21 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"Cache warming failed (non-critical): {e}")
 
+    # NimbusPost background jobs: retry failed shipments + safety-net poller
+    background_tasks = [
+        asyncio.create_task(
+            _nimbuspost_loop("retry-shipments", RETRY_SHIPMENTS_INTERVAL, orders.retry_failed_shipments_once)
+        ),
+        asyncio.create_task(
+            _nimbuspost_loop("status-poll", NIMBUSPOST_POLL_INTERVAL, nimbuspost_webhook.poll_nimbuspost_once)
+        ),
+    ]
+
     logger.info("App started successfully")
     yield
+    for task in background_tasks:
+        task.cancel()
+    await asyncio.gather(*background_tasks, return_exceptions=True)
     await close_redis()
 
 app = FastAPI(title="clovical", lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -252,3 +308,5 @@ app.include_router(payments.router, prefix="/api/payments/cashfree")
 app.include_router(notifications.router, prefix="/api/notifications")
 app.include_router(cart.router, prefix="/api/cart")
 app.include_router(microsites_admin.router, prefix="/api/admin/microsites")
+app.include_router(nimbuspost_webhook.router)  # public webhook: /api/nimbuspost/webhook (prefix set in the router)
+app.include_router(nimbuspost_webhook.admin_router, prefix="/api/admin/nimbuspost")

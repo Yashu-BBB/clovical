@@ -78,9 +78,29 @@
       <div class="stat-card" style="margin-top:16px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px">
         <div>
           <div style="font-weight:700">NimbusPost Connection Test</div>
-          <div style="color:var(--muted);font-size:0.85rem" id="nimbuspost-test-result">Checks if email/password login works (used for shipment creation, tracking, cancel). Pickup address registration uses a separate static key, so a passing test here doesn't guarantee that also works.</div>
+          <div style="color:var(--muted);font-size:0.85rem" id="nimbuspost-test-result">Checks the NimbusPost API key and secret by calling couriers, wallet and warehouses.</div>
         </div>
         <button class="btn btn-outline btn-sm" onclick="testNimbuspostConnection()" id="nimbuspost-test-btn">Test Connection</button>
+      </div>
+
+      <!-- NimbusPost wallet + webhook -->
+      <div class="stat-card" id="nimbuspost-card" style="margin-top:16px">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px">
+          <div>
+            <div style="font-weight:700">NimbusPost Wallet &amp; Tracking Webhook</div>
+            <div style="color:var(--muted);font-size:0.85rem">Every booking is paid from the NimbusPost wallet. The webhook lets NimbusPost push courier updates so orders move to shipped / delivered automatically.</div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn btn-outline btn-sm" onclick="loadNimbuspostWallet()" id="nimbuspost-wallet-btn">Refresh Balance</button>
+            <button class="btn btn-primary btn-sm" onclick="registerNimbuspostWebhook()" id="nimbuspost-webhook-btn">Register webhook</button>
+          </div>
+        </div>
+        <div style="margin-top:14px;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap">
+          <span style="color:var(--muted);font-size:0.85rem">Wallet balance</span>
+          <strong id="nimbuspost-wallet-balance" style="font-size:1.4rem">…</strong>
+        </div>
+        <div id="nimbuspost-wallet-warning" style="margin-top:10px"></div>
+        <div id="nimbuspost-webhook-result" style="margin-top:10px;font-size:0.85rem;color:var(--muted)"></div>
       </div>
 
       <!-- Delivery fee setting -->
@@ -271,10 +291,13 @@ async function testNimbuspostConnection() {
   try {
     const result = await apiFetch("/api/admin/nimbuspost/test-connection");
     if (result.ok) {
-      resultEl.innerHTML = `✅ Connection works! (endpoint: ${result.path_used})`;
-      showToast("NimbusPost Bearer auth is working ✅");
+      resultEl.innerHTML = "✅ Connection works! (couriers, wallet and warehouses all answered)";
+      showToast("NimbusPost connection is working ✅");
     } else {
-      resultEl.innerHTML = `⚠️ ${result.error || `Status ${result.status_code}: ${JSON.stringify(result.body || '')}`}`;
+      const steps = ["couriers", "wallet", "warehouses"]
+        .filter(k => result[k] && !result[k].ok)
+        .map(k => `${k}: HTTP ${result[k].http_status ?? "?"} ${result[k].error_code || ""}`);
+      resultEl.innerHTML = `⚠️ ${escapeHtml(result.error || steps.join(" · ") || "Connection test failed")}`;
       showToast("NimbusPost connection test failed — see details below the button", "warning");
     }
   } catch(e) {
@@ -283,6 +306,55 @@ async function testNimbuspostConnection() {
   }
   btn.disabled = false;
   btn.textContent = "Test Connection";
+}
+
+async function loadNimbuspostWallet() {
+  const balEl = document.getElementById("nimbuspost-wallet-balance");
+  const warnEl = document.getElementById("nimbuspost-wallet-warning");
+  balEl.textContent = "…";
+  balEl.style.color = "";
+  warnEl.innerHTML = "";
+  try {
+    const w = await apiFetch("/api/admin/nimbuspost/wallet");
+    if (!w.ok) {
+      balEl.textContent = "—";
+      warnEl.innerHTML = `<div class="alert alert-warning">⚠️ Could not read the wallet: ${escapeHtml(w.error || w.error_code || "unknown error")}</div>`;
+      return;
+    }
+    balEl.textContent = "₹" + Number(w.usable_balance_rupees).toLocaleString("en-IN", { maximumFractionDigits: 2 });
+    if (w.low) {
+      balEl.style.color = "var(--danger,#C0392B)";
+      warnEl.innerHTML = `<div class="alert alert-danger">🚨 Wallet balance is below ₹${w.low_threshold}. New shipments will fail to book until you recharge the NimbusPost wallet.</div>`;
+    }
+  } catch(e) {
+    balEl.textContent = "—";
+    warnEl.innerHTML = `<div class="alert alert-warning">⚠️ Could not read the wallet: ${escapeHtml(e.message || "request failed")}</div>`;
+  }
+}
+
+async function registerNimbuspostWebhook() {
+  const btn = document.getElementById("nimbuspost-webhook-btn");
+  const resultEl = document.getElementById("nimbuspost-webhook-result");
+  btn.disabled = true;
+  btn.textContent = "Registering...";
+  resultEl.textContent = "";
+  try {
+    const r = await apiFetch("/api/admin/nimbuspost/register-webhook", { method: "POST" });
+    if (r.ok) {
+      resultEl.innerHTML = r.created
+        ? `✅ Webhook registered (${escapeHtml(r.url || "")}).`
+        : `✅ Webhook was already registered (${escapeHtml(r.url || "")}).`;
+      showToast(r.created ? "Webhook registered ✅" : "Webhook already registered ✅");
+    } else {
+      resultEl.innerHTML = `⚠️ ${escapeHtml(r.error || r.error_code || "Registration failed")}`;
+      showToast("Webhook registration failed", "warning");
+    }
+  } catch(e) {
+    resultEl.innerHTML = `⚠️ ${escapeHtml(e.message || "Request failed")}`;
+    showToast("Webhook registration failed", "error");
+  }
+  btn.disabled = false;
+  btn.textContent = "Register webhook";
 }
 
 async function loadDeliveryFee() {
@@ -356,6 +428,7 @@ async function logout() {
 }
 
 loadDashboard();
+loadNimbuspostWallet();
 loadAutoShipSetting();
 loadDeliveryFee();
 loadGirlsSectionSetting();
