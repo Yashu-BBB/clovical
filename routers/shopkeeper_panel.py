@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 from collections import Counter
 from pydantic import BaseModel
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from utils.db import supabase_admin, run_query
 from utils.auth_utils import require_shopkeeper
 from utils.cache import (
@@ -11,6 +11,9 @@ from utils.cache import (
     cache_clear_pattern, mem_clear_pattern,
 )
 from utils.notifications import check_out_of_stock
+from routers.shopkeeper_payouts import (
+    order_payout, commission_taken, settlement_totals, fetch_payable_orders, _PAGE_SIZE,
+)
 from utils.stock_utils import uses_variant_stock, merge_variant_stock_update, derive_total_from_variants
 
 logger = logging.getLogger(__name__)
@@ -189,10 +192,6 @@ SHOPKEEPER_ORDER_ANALYTICS_FIELDS = "id,product_id,product_name,size,color,shopk
 _INACTIVE_ORDER_STATUSES = ("cancelled", "refunded")
 
 
-def _day_str(dt: datetime) -> str:
-    return dt.strftime("%Y-%m-%d")
-
-
 def _start_of_week(dt: datetime) -> datetime:
     return (dt - timedelta(days=dt.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
 
@@ -248,7 +247,6 @@ async def my_analytics(shopkeeper=Depends(require_shopkeeper)):
         start_prev_week = start_week - timedelta(days=7)
         start_month = _start_of_month(now)
         start_prev_month = _start_of_prev_month(now)
-        start_trend = (now - timedelta(days=29)).replace(hour=0, minute=0, second=0, microsecond=0)
 
         def created(o):
             return o.get("created_at") or ""
@@ -262,19 +260,6 @@ async def my_analytics(shopkeeper=Depends(require_shopkeeper)):
         total_earned = sum(_price(o) for o in delivered)
         month_earned = sum(_price(o) for o in delivered if created(o) >= start_month.isoformat())
 
-        # Daily trend for the last 30 days. Bucketed by the order's
-        # created_at (there's no separate "delivered_at" timestamp in the
-        # schema to bucket by instead), for orders that are delivered.
-        trend_totals = {}
-        d = start_trend
-        while d.date() <= now.date():
-            trend_totals[_day_str(d)] = 0.0
-            d += timedelta(days=1)
-        for o in delivered:
-            day = created(o)[:10]
-            if day in trend_totals:
-                trend_totals[day] += _price(o)
-        trend_30d = [{"date": day, "earned": round(amt, 2)} for day, amt in sorted(trend_totals.items())]
 
         # ── 2. SALES PERFORMANCE ────────────────────────────────────────
         product_units = Counter()
@@ -323,7 +308,6 @@ async def my_analytics(shopkeeper=Depends(require_shopkeeper)):
             "earnings": {
                 "total_earned": round(total_earned, 2),
                 "this_month_earned": round(month_earned, 2),
-                "trend_30d": trend_30d,
             },
             "sales": {
                 "units_by_product": units_by_product,
@@ -349,3 +333,78 @@ async def my_analytics(shopkeeper=Depends(require_shopkeeper)):
     except Exception as e:
         logger.error(f"Failed to fetch shopkeeper analytics for {sk_id}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to fetch analytics")
+
+
+# ─── SETTLEMENTS + ORDERED ITEMS (Analytics page, strictly READ-ONLY) ──────
+# What we have paid this shop / still owe it, and the shop's own ordered
+# items with the amount it receives for each. The numbers come from the SAME
+# helpers the admin shopkeeper-detail page uses (routers/shopkeeper_payouts.py),
+# so the two can never disagree. There is deliberately no write endpoint for a
+# shopkeeper: only admin can mark an order paid / unpaid.
+#
+# Security: the shop id comes ONLY from the logged-in session. The response is
+# built from an explicit whitelist: no our_price, profit, pricing model name,
+# pricing amount or customer details are ever selected or returned.
+SHOPKEEPER_PAYOUT_ORDER_FIELDS = (
+    "id,product_name,product_image,size,color,shopkeeper_price,"
+    "status,created_at,shopkeeper_paid_at,shopkeeper_paid_amount"
+)
+
+
+@router.get("/payouts")
+async def my_payouts(
+    show: str = Query("all", pattern="^(all|unpaid|paid)$"),
+    page: int = Query(0, ge=0),
+    shopkeeper=Depends(require_shopkeeper),
+):
+    sk_id = shopkeeper["shopkeeper_id"]
+    # Very short TTL: admin Paid / Undo / pricing changes clear it explicitly
+    # (clear_shopkeeper_payout_cache); the short TTL only covers changes made
+    # elsewhere, e.g. an order being cancelled.
+    cache_key = f"shopkeeper:payouts:{sk_id}:{show}:{page}"
+    try:
+        cached = await two_layer_get(cache_key)
+        if cached is not None:
+            return cached
+
+        sk_res = await run_query(
+            supabase_admin.table("shopkeepers").select("id,pricing_model,pricing_amount")
+            .eq("id", sk_id).maybe_single()
+        )
+        sk = sk_res.data if sk_res else None
+        if not sk:
+            raise HTTPException(status_code=404, detail="Shopkeeper not found")
+
+        totals = await settlement_totals(sk_id, sk)
+        rows = await fetch_payable_orders(sk_id, SHOPKEEPER_PAYOUT_ORDER_FIELDS, show, page)
+
+        orders = [{
+            "id": o["id"],
+            "product_name": o.get("product_name"),
+            "product_image": o.get("product_image"),
+            "size": o.get("size"),
+            "color": o.get("color"),
+            "status": o.get("status"),
+            "created_at": o.get("created_at"),
+            "shopkeeper_price": o.get("shopkeeper_price"),
+            "commission": commission_taken(o, sk),     # None for margin / unset shops
+            "payout": order_payout(o, sk),
+            "paid": bool(o.get("shopkeeper_paid_at")),
+            "paid_at": o.get("shopkeeper_paid_at"),
+        } for o in rows]
+
+        result = {
+            "summary": {
+                "settled": totals["paid"], "settled_count": totals["paid_count"],
+                "pending": totals["owed"], "pending_count": totals["unpaid_count"],
+            },
+            "orders": orders,
+            "has_more": len(rows) == _PAGE_SIZE,
+        }
+        await two_layer_set(cache_key, result, redis_ttl=30, mem_ttl=15)
+        return result
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to fetch shopkeeper payouts for {sk_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to fetch your payments")

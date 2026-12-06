@@ -40,6 +40,75 @@ def payout_for(shopkeeper_price, shopkeeper: dict) -> float:
     return round(base, 2)          # margin model, or model not set yet
 
 
+def order_payout(order: dict, shopkeeper: dict) -> float:
+    """Amount for ONE order row. Paid orders use the frozen amount that was
+    actually paid (so a later commission edit never rewrites history); unpaid
+    orders use the live payout_for(). Used by BOTH the admin page and the
+    shopkeeper Analytics page so the two can never disagree."""
+    if order.get("shopkeeper_paid_at") and order.get("shopkeeper_paid_amount") is not None:
+        return round(float(order["shopkeeper_paid_amount"]), 2)
+    return payout_for(order.get("shopkeeper_price"), shopkeeper)
+
+
+def commission_taken(order: dict, shopkeeper: dict) -> Optional[float]:
+    """Commission deducted from this order, for display to the SHOPKEEPER.
+    Derived (price - payout), nothing extra is stored, and for a paid order it
+    reflects what was really deducted when it was paid. None unless the shop is
+    a commission shop and something was actually deducted, so margin shops
+    never get a number that hints at a margin."""
+    if (shopkeeper or {}).get("pricing_model") != MODEL_COMMISSION:
+        return None
+    taken = round(max(float(order.get("shopkeeper_price") or 0) - order_payout(order, shopkeeper), 0), 2)
+    return taken if taken > 0 else None
+
+
+async def settlement_totals(sk_id: int, shopkeeper: dict) -> dict:
+    """Totals over ALL of the shop's payable orders (cancelled/refunded
+    excluded). Only three small columns are read; nothing is stored."""
+    res = await run_query(
+        supabase_admin.table("orders")
+        .select("shopkeeper_price,shopkeeper_paid_at,shopkeeper_paid_amount")
+        .eq("shopkeeper_id", sk_id)
+        .not_.in_("status", list(_EXCLUDED_STATUSES))
+    )
+    owed = paid = 0.0
+    unpaid_count = paid_count = 0
+    for o in (res.data or []):
+        if o.get("shopkeeper_paid_at"):
+            paid += order_payout(o, shopkeeper)
+            paid_count += 1
+        else:
+            owed += order_payout(o, shopkeeper)
+            unpaid_count += 1
+    return {
+        "owed": round(owed, 2), "unpaid_count": unpaid_count,
+        "paid": round(paid, 2), "paid_count": paid_count,
+    }
+
+
+async def fetch_payable_orders(sk_id: int, columns: str, show: str, page: int) -> list:
+    """One page (newest first) of the shop's payable orders. `columns` lets each
+    caller select only what it is allowed to return."""
+    q = (
+        supabase_admin.table("orders")
+        .select(columns)
+        .eq("shopkeeper_id", sk_id)
+        .not_.in_("status", list(_EXCLUDED_STATUSES))
+        .order("created_at", desc=True)
+        .range(page * _PAGE_SIZE, (page + 1) * _PAGE_SIZE - 1)
+    )
+    if show == "unpaid":
+        q = q.is_("shopkeeper_paid_at", "null")
+    elif show == "paid":
+        q = q.not_.is_("shopkeeper_paid_at", "null")
+    return (await run_query(q)).data or []
+
+
+async def clear_shopkeeper_payout_cache(sk_id: int):
+    """Drop the shopkeeper-side Analytics payout cache (every show/page key)."""
+    await two_layer_clear_pattern(f"shopkeeper:payouts:{sk_id}:*")
+
+
 def suggested_our_price(shopkeeper_price, shopkeeper: Optional[dict]) -> Optional[float]:
     """Customer-facing price to pre-fill on the Requests review screen.
     None when the shop's model has not been set (admin types it as before)."""
@@ -79,42 +148,17 @@ async def shopkeeper_payout_page_data(
     try:
         sk = await _get_shopkeeper(sk_id)
 
-        # Totals over ALL of the shop's payable orders (not just the visible page).
-        # Only two small columns are read, nothing is stored.
-        all_res = await run_query(
-            supabase_admin.table("orders")
-            .select("shopkeeper_price,shopkeeper_paid_at,shopkeeper_paid_amount")
-            .eq("shopkeeper_id", sk_id)
-            .not_.in_("status", list(_EXCLUDED_STATUSES))
-        )
-        owed = paid = 0.0
-        unpaid_count = paid_count = 0
-        for o in (all_res.data or []):
-            if o.get("shopkeeper_paid_at"):
-                paid += float(o.get("shopkeeper_paid_amount") or payout_for(o["shopkeeper_price"], sk))
-                paid_count += 1
-            else:
-                owed += payout_for(o["shopkeeper_price"], sk)
-                unpaid_count += 1
+        summary = await settlement_totals(sk_id, sk)
 
-        q = (
-            supabase_admin.table("orders")
-            .select("id,product_id,product_name,product_image,size,color,shopkeeper_price,"
-                    "status,payment_type,created_at,shopkeeper_paid_at,shopkeeper_paid_amount")
-            .eq("shopkeeper_id", sk_id)
-            .not_.in_("status", list(_EXCLUDED_STATUSES))
-            .order("created_at", desc=True)
-            .range(page * _PAGE_SIZE, (page + 1) * _PAGE_SIZE - 1)
+        rows = await fetch_payable_orders(
+            sk_id,
+            "id,product_id,product_name,product_image,size,color,shopkeeper_price,"
+            "status,payment_type,created_at,shopkeeper_paid_at,shopkeeper_paid_amount",
+            show, page,
         )
-        if show == "unpaid":
-            q = q.is_("shopkeeper_paid_at", "null")
-        elif show == "paid":
-            q = q.not_.is_("shopkeeper_paid_at", "null")
-        rows = (await run_query(q)).data or []
 
         orders = []
         for o in rows:
-            is_paid = bool(o.get("shopkeeper_paid_at"))
             orders.append({
                 "id": o["id"],
                 "product_name": o["product_name"],
@@ -125,18 +169,14 @@ async def shopkeeper_payout_page_data(
                 "payment_type": o.get("payment_type"),
                 "created_at": o.get("created_at"),
                 "shopkeeper_price": o.get("shopkeeper_price"),
-                "payout": float(o["shopkeeper_paid_amount"]) if is_paid and o.get("shopkeeper_paid_amount") is not None
-                          else payout_for(o["shopkeeper_price"], sk),
-                "paid": is_paid,
+                "payout": order_payout(o, sk),
+                "paid": bool(o.get("shopkeeper_paid_at")),
                 "paid_at": o.get("shopkeeper_paid_at"),
             })
 
         return {
             "shopkeeper": {**sk, "code": f"#{sk['id']:03d}"},
-            "summary": {
-                "owed": round(owed, 2), "unpaid_count": unpaid_count,
-                "paid": round(paid, 2), "paid_count": paid_count,
-            },
+            "summary": summary,
             "orders": orders,
             "has_more": len(rows) == _PAGE_SIZE,
         }
@@ -158,6 +198,7 @@ async def set_pricing(sk_id: int, data: PricingUpdate, admin=Depends(require_adm
                   if data.pricing_model else {"pricing_model": None, "pricing_amount": None})
         await run_query(supabase_admin.table("shopkeepers").update(update).eq("id", sk_id))
         await two_layer_clear_pattern("shopkeepers:*")
+        await clear_shopkeeper_payout_cache(sk_id)
         logger.info(f"Shopkeeper {sk_id} pricing set to {update} by admin {admin['sub']}")
         return {"success": True, **update}
     except HTTPException:
@@ -196,6 +237,7 @@ async def mark_paid(sk_id: int, order_id: str, admin=Depends(require_admin)):
         )
         if not upd.data:
             raise HTTPException(status_code=409, detail="Already marked as paid")
+        await clear_shopkeeper_payout_cache(sk_id)
         logger.info(f"Order {order_id} marked paid to shopkeeper {sk_id}: Rs {amount} by admin {admin['sub']}")
         return {"success": True, "payout": amount, "paid_at": now}
     except HTTPException:
@@ -216,6 +258,7 @@ async def mark_unpaid(sk_id: int, order_id: str, admin=Depends(require_admin)):
         )
         if not upd.data:
             raise HTTPException(status_code=404, detail="Order not found for this shopkeeper")
+        await clear_shopkeeper_payout_cache(sk_id)
         logger.warning(f"Order {order_id} payout to shopkeeper {sk_id} UNDONE by admin {admin['sub']}")
         return {"success": True}
     except HTTPException:
