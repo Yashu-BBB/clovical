@@ -18,7 +18,7 @@ import redis.asyncio as aioredis
 import os
 
 from routers import auth, products, orders, shopkeepers, admin, analytics, public, categories, shopkeeper_auth, shopkeeper_panel, product_requests, customer_auth, payments, notifications, cart, microsites_admin
-from routers import nimbuspost_webhook
+from routers import nimbuspost_webhook, shopkeeper_payouts
 from routers.microsite_public import serve_microsite_host
 from utils.microsites import classify_host
 from utils.db import supabase_admin, run_query, run_blocking
@@ -308,6 +308,6 @@ app.include_router(payments.router, prefix="/api/payments/cashfree")
 app.include_router(notifications.router, prefix="/api/notifications")
 app.include_router(cart.router, prefix="/api/cart")
 app.include_router(microsites_admin.router, prefix="/api/admin/microsites")
+app.include_router(shopkeeper_payouts.router, prefix="/api/admin/shopkeeper-payouts")
 app.include_router(nimbuspost_webhook.router)  # public webhook: /api/nimbuspost/webhook (prefix set in the router)
 app.include_router(nimbuspost_webhook.admin_router, prefix="/api/admin/nimbuspost")
-

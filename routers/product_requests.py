@@ -222,6 +222,28 @@ async def my_requests(shopkeeper=Depends(require_shopkeeper)):
 
 # ─── ADMIN ENDPOINTS ─────────────────────────────────────────────────────
 
+async def _attach_suggested_prices(rows: list) -> None:
+    """Adds a computed (never stored) `suggested_our_price` + `pricing_model` to each
+    request, from the shop's agreed margin/commission, so the review screen can
+    pre-fill Our Price. Never fails the list."""
+    try:
+        from routers.shopkeeper_payouts import suggested_our_price
+        ids = list({r["shopkeeper_id"] for r in rows if r.get("shopkeeper_id") is not None})
+        if not ids:
+            return
+        res = await run_query(
+            supabase_admin.table("shopkeepers").select("id,pricing_model,pricing_amount").in_("id", ids)
+        )
+        by_id = {s["id"]: s for s in (res.data or [])}
+        for r in rows:
+            sk = by_id.get(r.get("shopkeeper_id"))
+            r["pricing_model"] = (sk or {}).get("pricing_model")
+            r["pricing_amount"] = (sk or {}).get("pricing_amount")
+            r["suggested_our_price"] = suggested_our_price(r.get("shopkeeper_price"), sk)
+    except Exception as e:
+        logger.warning(f"Could not compute suggested prices: {e}")
+
+
 @router.get("/admin/all")
 async def admin_list_requests(status: Optional[str] = "pending", admin=Depends(require_admin)):
     try:
@@ -229,7 +251,9 @@ async def admin_list_requests(status: Optional[str] = "pending", admin=Depends(r
         if status and status != "all":
             query = query.eq("status", status)
         res = await run_query(query)
-        return res.data or []
+        rows = res.data or []
+        await _attach_suggested_prices(rows)
+        return rows
     except Exception as e:
         logger.error(f"Admin: failed to list requests: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to fetch requests")

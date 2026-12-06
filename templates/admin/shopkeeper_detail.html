@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <link rel="icon" type="image/png" sizes="512x512" href="/static/images/android-chrome-512x512.png">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Shopkeeper — clovical Admin</title>
+  <link rel="stylesheet" href="/static/css/shared.css?v={{ ASSET_V }}">
+  <link rel="stylesheet" href="/static/css/admin.css?v={{ ASSET_V }}">
+  <style>
+    .back-link { font-size:0.82rem; margin-bottom:16px; display:block; }
+    .panel { background:#fff; border-radius:var(--radius); box-shadow:var(--shadow); padding:20px; margin-bottom:24px; }
+    .panel h3 { font-size:1rem; font-weight:800; margin-bottom:4px; }
+    .panel .sub { font-size:0.82rem; color:var(--muted); margin-bottom:14px; }
+    .model-opts { display:flex; gap:12px; flex-wrap:wrap; margin-bottom:14px; }
+    .model-opt { flex:1 1 220px; border:1.5px solid var(--border); border-radius:10px; padding:12px 14px; cursor:pointer; display:flex; gap:10px; align-items:flex-start; }
+    .model-opt.active { border-color:var(--black); background:#fafafa; }
+    .model-opt input { margin-top:3px; }
+    .model-opt strong { display:block; font-size:0.92rem; }
+    .model-opt span { font-size:0.78rem; color:var(--muted); }
+    .amount-row { display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap; }
+    .amount-row .form-group { margin:0; flex:0 1 220px; }
+    .formula { font-size:0.82rem; color:var(--muted); margin-top:10px; }
+    .prod-cell { display:flex; align-items:center; gap:12px; }
+    .prod-cell img { width:52px; height:64px; object-fit:cover; border-radius:6px; background:#f3f3f3; flex:none; }
+    .prod-cell .meta { font-size:0.78rem; color:var(--muted); }
+    .filter-row { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px; align-items:center; }
+    .filter-row .btn.active { background:var(--black); color:#fff; }
+    .payout { font-weight:800; }
+    .paid-at { font-size:0.74rem; color:var(--muted); margin-top:2px; }
+    @media (max-width: 760px) {
+      .table-card td[data-label="Product"] { justify-content: flex-start; }
+      .table-card td.td-actions .btn { min-width: 0; flex: 1 1 100%; }
+    }
+  </style>
+</head>
+<body>
+<div class="admin-layout">
+  {% set active = 'shopkeepers' %}
+  {% include 'admin/_sidebar.html' %}
+
+  <div class="admin-main">
+    <div class="admin-topbar">
+      <div style="display:flex;align-items:center;gap:12px;min-width:0">
+        <button class="sidebar-toggle" onclick="document.getElementById('sidebar').classList.toggle('open')">☰</button>
+        <span class="admin-topbar-title" id="page-title">Shopkeeper</span>
+      </div>
+    </div>
+
+    <div class="admin-content">
+      <a class="back-link" href="/admin/shopkeepers">← All shopkeepers</a>
+      <div id="sk-meta" style="font-size:0.85rem;color:var(--muted);margin-bottom:18px"></div>
+
+      <!-- Pricing model -->
+      <div class="panel">
+        <h3>Pricing model</h3>
+        <div class="sub">What this shop agreed to. New product requests from this shop get “Our Price” pre-filled from it.</div>
+        <div class="model-opts">
+          <label class="model-opt" id="opt-margin">
+            <input type="radio" name="model" value="margin" onchange="onModelChange()">
+            <div><strong>Margin</strong><span>We add the agreed amount on top of their price. The shop is paid exactly their price.</span></div>
+          </label>
+          <label class="model-opt" id="opt-commission">
+            <input type="radio" name="model" value="commission" onchange="onModelChange()">
+            <div><strong>Commission</strong><span>Customer pays their price. We deduct the agreed amount from what the shop is paid.</span></div>
+          </label>
+        </div>
+        <div class="amount-row">
+          <div class="form-group">
+            <label class="form-label" id="amount-label">Agreed amount (₹ per item)</label>
+            <input class="form-control" id="amount" type="number" min="0" step="1" inputmode="decimal" placeholder="e.g. 50" oninput="updateFormula()">
+          </div>
+          <button class="btn btn-primary" id="save-pricing" onclick="savePricing()">Save</button>
+          <button class="btn btn-outline" id="clear-pricing" onclick="clearPricing()" style="display:none">Clear</button>
+        </div>
+        <div class="formula" id="formula"></div>
+      </div>
+
+      <!-- Payout summary -->
+      <div class="stat-grid">
+        <div class="stat-card amber"><div class="stat-label">To pay shopkeeper</div><div class="stat-value" id="st-owed">–</div><div class="stat-sub" id="st-owed-sub"></div></div>
+        <div class="stat-card green"><div class="stat-label">Already paid</div><div class="stat-value" id="st-paid">–</div><div class="stat-sub" id="st-paid-sub"></div></div>
+      </div>
+
+      <!-- Orders -->
+      <div class="filter-row">
+        <strong style="margin-right:6px">Ordered items</strong>
+        <button class="btn btn-outline btn-sm active" data-show="all" onclick="setShow('all')">All</button>
+        <button class="btn btn-outline btn-sm" data-show="unpaid" onclick="setShow('unpaid')">Not paid</button>
+        <button class="btn btn-outline btn-sm" data-show="paid" onclick="setShow('paid')">Paid</button>
+      </div>
+      <div class="table-wrap table-card-wrap">
+        <table class="table-card">
+          <thead>
+            <tr><th>Product</th><th>Order status</th><th>Pay shopkeeper</th><th>Payment</th><th>Actions</th></tr>
+          </thead>
+          <tbody id="orders-body">
+            <tr><td colspan="5" style="text-align:center;padding:32px;color:var(--muted)">Loading...</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div style="text-align:center;margin-top:14px">
+        <button class="btn btn-outline btn-sm" id="more-btn" style="display:none" onclick="loadMore()">Load more</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="toast-container"></div>
+<script src="/static/js/shared.js?v={{ ASSET_V }}"></script>
+<script>
+const SK_ID = {{ sk_id }};
+const API = `/api/admin/shopkeeper-payouts/${SK_ID}`;
+let sk = null, show = 'all', page = 0, orders = [];
+
+const money = n => '₹' + Number(n || 0).toLocaleString('en-IN');
+const selectedModel = () => (document.querySelector('input[name="model"]:checked') || {}).value || null;
+
+async function load(reset = true) {
+  if (reset) { page = 0; orders = []; }
+  try {
+    const d = await apiFetch(`${API}?show=${show}&page=${page}`);
+    sk = d.shopkeeper;
+    orders = orders.concat(d.orders);
+    document.getElementById('more-btn').style.display = d.has_more ? '' : 'none';
+    renderHeader(d);
+    renderOrders();
+  } catch (e) {
+    document.getElementById('orders-body').innerHTML =
+      `<tr><td colspan="5" style="text-align:center;padding:32px;color:var(--muted)">${escapeHtml(e.message || 'Failed to load')}</td></tr>`;
+  }
+}
+
+function renderHeader(d) {
+  document.getElementById('page-title').textContent = `${sk.code} · ${sk.shop_name}`;
+  document.getElementById('sk-meta').textContent =
+    `${sk.shopkeeper_name} · ${sk.contact || '—'}${sk.city ? ' · ' + sk.city : ''}`;
+  document.getElementById('st-owed').textContent = money(d.summary.owed);
+  document.getElementById('st-owed-sub').textContent = `${d.summary.unpaid_count} item(s) not paid yet`;
+  document.getElementById('st-paid').textContent = money(d.summary.paid);
+  document.getElementById('st-paid-sub').textContent = `${d.summary.paid_count} item(s) paid`;
+
+  // Only (re)fill the form when it isn't being edited
+  if (!document.getElementById('amount').dataset.dirty) {
+    document.querySelectorAll('input[name="model"]').forEach(r => r.checked = (r.value === sk.pricing_model));
+    document.getElementById('amount').value = sk.pricing_amount != null ? Number(sk.pricing_amount) : '';
+  }
+  document.getElementById('clear-pricing').style.display = sk.pricing_model ? '' : 'none';
+  onModelChange(true);
+}
+
+function onModelChange(fromLoad) {
+  const m = selectedModel();
+  document.getElementById('opt-margin').classList.toggle('active', m === 'margin');
+  document.getElementById('opt-commission').classList.toggle('active', m === 'commission');
+  document.getElementById('amount-label').textContent =
+    m === 'margin' ? 'Margin accepted (₹ per item)' : m === 'commission' ? 'Commission accepted (₹ per item)' : 'Agreed amount (₹ per item)';
+  if (!fromLoad) document.getElementById('amount').dataset.dirty = '1';
+  updateFormula();
+}
+
+function updateFormula() {
+  const m = selectedModel(), a = parseFloat(document.getElementById('amount').value);
+  const el = document.getElementById('formula');
+  if (!m || isNaN(a)) { el.textContent = 'Choose a model and enter the amount agreed with this shop.'; return; }
+  el.textContent = m === 'margin'
+    ? `Example: shop price ₹600 → customer sees ₹${600 + a}, shop is paid ₹600, we keep ₹${a}.`
+    : `Example: shop price ₹600 → customer sees ₹600, shop is paid ₹${Math.max(600 - a, 0)}, we keep ₹${Math.min(a, 600)}.`;
+}
+
+async function savePricing() {
+  const m = selectedModel(), raw = document.getElementById('amount').value;
+  if (!m) { showToast('Choose Margin or Commission', 'error'); return; }
+  if (raw === '' || isNaN(parseFloat(raw)) || parseFloat(raw) < 0) { showToast('Enter the agreed amount', 'error'); return; }
+  const btn = document.getElementById('save-pricing'); btn.disabled = true;
+  try {
+    await apiFetch(`${API}/pricing`, { method: 'PUT', body: JSON.stringify({ pricing_model: m, pricing_amount: parseFloat(raw) }) });
+    delete document.getElementById('amount').dataset.dirty;
+    showToast('Pricing model saved');
+    load();
+  } catch (e) { showToast(e.message || 'Failed to save', 'error'); }
+  btn.disabled = false;
+}
+
+async function clearPricing() {
+  if (!confirm('Clear the pricing model for this shop? Payouts cannot be marked paid until you set it again.')) return;
+  try {
+    await apiFetch(`${API}/pricing`, { method: 'PUT', body: JSON.stringify({ pricing_model: null }) });
+    delete document.getElementById('amount').dataset.dirty;
+    showToast('Pricing model cleared', 'warning');
+    load();
+  } catch (e) { showToast(e.message || 'Failed', 'error'); }
+}
+
+function setShow(v) {
+  show = v;
+  document.querySelectorAll('.filter-row [data-show]').forEach(b => b.classList.toggle('active', b.dataset.show === v));
+  load();
+}
+function loadMore() { page += 1; load(false); }
+
+function renderOrders() {
+  const body = document.getElementById('orders-body');
+  if (!orders.length) {
+    body.innerHTML = '<tr><td colspan="5" style="text-align:center;padding:32px;color:var(--muted)">No items here</td></tr>';
+    return;
+  }
+  body.innerHTML = orders.map(o => {
+    const variant = [o.size, o.color].filter(Boolean).join(' · ');
+    const date = o.created_at ? new Date(o.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+    return `
+    <tr>
+      <td data-label="Product">
+        <div class="prod-cell">
+          ${o.product_image ? `<img src="${escapeHtml(o.product_image)}" alt="" loading="lazy">` : '<img alt="">'}
+          <div><strong>${escapeHtml(o.product_name)}</strong>
+            <div class="meta">${escapeHtml(variant)}${variant && date ? ' · ' : ''}${date}</div></div>
+        </div>
+      </td>
+      <td data-label="Order status"><span class="badge badge-${o.status === 'delivered' ? 'success' : 'muted'}">${escapeHtml(o.status)}</span></td>
+      <td data-label="Pay shopkeeper"><span class="payout">${money(o.payout)}</span></td>
+      <td data-label="Payment">
+        <span class="badge badge-${o.paid ? 'success' : 'danger'}">${o.paid ? 'Paid' : 'Not paid'}</span>
+        ${o.paid && o.paid_at ? `<div class="paid-at">${new Date(o.paid_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}</div>` : ''}
+      </td>
+      <td class="td-actions" data-label="Actions">
+        ${o.paid
+          ? `<button class="btn btn-outline btn-sm" onclick="markUnpaid('${o.id}')">Undo</button>`
+          : `<button class="btn btn-primary btn-sm" onclick="markPaid('${o.id}')">Paid</button>`}
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+async function markPaid(id) {
+  const o = orders.find(x => x.id === id); if (!o) return;
+  const warn = o.status !== 'delivered' ? `\n\nNote: this order is "${o.status}", not delivered yet.` : '';
+  if (!confirm(`Mark ${money(o.payout)} as paid to ${sk.shop_name} for "${o.product_name}"?${warn}`)) return;
+  try {
+    await apiFetch(`${API}/orders/${id}/paid`, { method: 'POST' });
+    showToast('Marked as paid');
+    load();
+  } catch (e) { showToast(e.message || 'Failed', 'error'); load(); }
+}
+
+async function markUnpaid(id) {
+  if (!confirm('Undo this payment? It will go back to “Not paid”.')) return;
+  try {
+    await apiFetch(`${API}/orders/${id}/unpaid`, { method: 'POST' });
+    showToast('Payment undone', 'warning');
+    load();
+  } catch (e) { showToast(e.message || 'Failed', 'error'); }
+}
+
+load();
+</script>
+</body>
+</html>

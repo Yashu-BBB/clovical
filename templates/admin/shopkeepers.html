@@ -15,6 +15,9 @@
     .np-summary { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:12px; font-size:0.9rem; }
     .np-pending-row td:first-child { box-shadow: inset 3px 0 0 #d97706; }
     .np-pending-row { background: rgba(217,119,6,0.06); }
+    .sk-row { cursor:pointer; }
+    .sk-link { color:inherit; text-decoration:none; }
+    .sk-link:hover { text-decoration:underline; }
     .np-msg { font-size:0.8rem; color:var(--muted); word-break:break-word; }
     .np-msg.err { color:#b42318; }
     .np-msg.ok { color:#067647; }
@@ -179,12 +182,13 @@ function renderTable() {
     return;
   }
   body.innerHTML = shown.map(sk => `
-    <tr class="${npIsPending(sk) ? 'np-pending-row' : ''}">
+    <tr class="${npIsPending(sk) ? 'np-pending-row' : ''} sk-row" onclick="openShop(event, ${sk.id})">
       <td class="td-plain" data-label="Code"><strong>${escapeHtml(sk.code)}</strong></td>
       <td data-label="Shop">
         <div>
-          <div><strong>${escapeHtml(sk.shop_name)}</strong></div>
+          <div><a href="/admin/shopkeepers/${sk.id}" class="sk-link"><strong>${escapeHtml(sk.shop_name)}</strong></a></div>
           <div style="font-size:0.78rem;color:var(--muted)">${escapeHtml(sk.shopkeeper_name)} · ${escapeHtml(sk.contact || '—')}</div>
+          <div style="margin-top:4px">${pricingBadge(sk)}</div>
         </div>
       </td>
       <td data-label="Products">${sk.total_products}</td>
@@ -203,6 +207,18 @@ function renderTable() {
       </td>
     </tr>
   `).join('');
+}
+
+function pricingBadge(sk) {
+  if (sk.pricing_model === 'margin') return `<span class="badge badge-gold">Margin ₹${Number(sk.pricing_amount || 0)}</span>`;
+  if (sk.pricing_model === 'commission') return `<span class="badge badge-gold">Commission ₹${Number(sk.pricing_amount || 0)}</span>`;
+  return '<span class="badge badge-muted">Model not set</span>';
+}
+
+// Row click opens the shop page; clicks on buttons/links/inputs keep their own behaviour.
+function openShop(ev, id) {
+  if (ev.target.closest('button, a, input, select, textarea, .np-box')) return;
+  window.location = `/admin/shopkeepers/${id}`;
 }
 
 // ─── NimbusPost pickup warehouse (OTP flow) ─────────────────────────────

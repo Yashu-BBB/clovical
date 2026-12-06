@@ -354,7 +354,21 @@ function openReview(r) {
   document.getElementById('ro-shopkeeper-price').value = `₹${Number(r.shopkeeper_price).toLocaleString('en-IN')}`;
   document.getElementById('ro-stock').value = r.stock;
 
-  document.getElementById('our-price-input').value = r.our_price != null ? r.our_price : '';
+  // Not saved yet? Pre-fill from the shop's agreed margin/commission (computed by the server).
+  const suggested = r.our_price == null && r.suggested_our_price != null ? r.suggested_our_price : null;
+  document.getElementById('our-price-input').value = r.our_price != null ? r.our_price : (suggested != null ? suggested : '');
+  let hint = document.getElementById('our-price-hint');
+  if (!hint) {
+    hint = document.createElement('div');
+    hint.id = 'our-price-hint';
+    hint.style.cssText = 'font-size:0.78rem;color:var(--muted);margin-top:4px';
+    document.getElementById('our-price-input').insertAdjacentElement('afterend', hint);
+  }
+  hint.textContent = suggested != null
+    ? (r.pricing_model === 'margin'
+        ? `Auto-filled: their price ₹${Number(r.shopkeeper_price)} + ₹${Number(r.pricing_amount)} margin (margin model). Edit if needed.`
+        : `Auto-filled: same as their price (commission model, ₹${Number(r.pricing_amount)} deducted from their payout). Edit if needed.`)
+    : (r.our_price == null ? 'No pricing model set for this shop yet (Shopkeepers → open shop).' : '');
   document.getElementById('mrp-input').value = r.mrp != null ? r.mrp : '';
   updateDiscountPreview();
 

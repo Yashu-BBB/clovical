@@ -529,6 +529,12 @@ async def admin_shopkeepers(request: Request):
         return RedirectResponse("/admin/login")
     return render("admin/shopkeepers.html", request)
 
+@router.get("/admin/shopkeepers/{sk_id}", response_class=HTMLResponse)
+async def admin_shopkeeper_detail(request: Request, sk_id: int):
+    if not get_admin_from_request(request):
+        return RedirectResponse("/admin/login")
+    return render("admin/shopkeeper_detail.html", request, sk_id=sk_id)
+
 @router.get("/admin/orders", response_class=HTMLResponse)
 async def admin_orders(request: Request):
     if not get_admin_from_request(request):
