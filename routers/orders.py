@@ -13,9 +13,10 @@ from utils.db import supabase_admin, run_query, run_blocking
 from utils.auth_utils import require_admin, require_shopkeeper, require_customer
 from utils.captcha import verify_turnstile
 from utils.nimbuspost import (
-    create_shipment, schedule_pickup, get_label_pdf,
+    create_shipment, schedule_pickup, get_label_pdf, cancel_shipment,
     is_configured as nimbuspost_is_configured,
 )
+from utils.nimbuspost_status import SHIPPED_STATUSES
 from utils.label_generator import build_shopkeeper_package_pdf
 from utils.cache import cache_get, cache_set, cache_delete, two_layer_get, two_layer_set, mem_clear_pattern, cache_clear_pattern
 from utils.notifications import notify_admins, notify_shopkeeper, notify_customer, check_out_of_stock
@@ -1334,7 +1335,12 @@ async def my_orders(checkout_group_id: str | None = None, customer=Depends(requi
         logger.error(f"Failed to fetch orders for customer {customer['sub']}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to fetch orders")
 
-    return {"orders": [_customer_view(o) for o in (res.data or [])]}
+    out = []
+    for o in (res.data or []):
+        v = _customer_view(o)
+        v["cancellable"] = o.get("status") not in NON_CANCELLABLE_STATUSES
+        out.append(v)
+    return {"orders": out}
 
 
 @router.get("/{order_id}")
@@ -1382,47 +1388,96 @@ async def my_order_detail(order_id: str, customer=Depends(require_customer)):
 async def cancel_order(order_id: str, request: Request, customer=Depends(require_customer)):
     """
     Customer-initiated cancellation. Only allowed before the order has
-    shipped (NON_CANCELLABLE_STATUSES). No automatic refund logic here —
-    if a Cashfree payment was already captured (payment_status == "verified"),
-    the order is flagged refund_status="pending" so admins see it needs
-    manual refund review; nothing is charged/refunded automatically.
+    shipped (NON_CANCELLABLE_STATUSES), and never once the courier has the
+    parcel (nimbuspost_status in SHIPPED_STATUSES, which can run slightly
+    ahead of orders.status while the webhook/poller catches up).
+
+    Order of work (fails CLOSED on the courier step):
+      1. NimbusPost shipment is cancelled first, if one exists. If NimbusPost
+         refuses (e.g. already picked up) or is unreachable, the order is NOT
+         cancelled and the customer is told, so we never end up with a
+         cancelled order whose parcel is still going out.
+      2. Order row -> cancelled, with a status guard so a concurrent
+         "shipped" update can't be overwritten.
+      3. Stock restore, then admin + shopkeeper notifications.
+
+    No automatic refund logic here: if a Cashfree payment was already
+    captured the order is flagged refund_status="pending" for manual review.
     """
     try:
         current = await run_query(
             supabase_admin.table("orders").select("*")
-            .eq("id", order_id).eq("user_id", customer["sub"]).single()
+            .eq("id", order_id).eq("user_id", customer["sub"]).maybe_single()
         )
-        order = current.data
+        order = current.data if current else None
         if not order:
             raise HTTPException(status_code=404, detail="Order not found")
         if order.get("status") in NON_CANCELLABLE_STATUSES:
             raise HTTPException(status_code=400, detail=f"This order can no longer be cancelled (status: {order.get('status')}).")
 
+        np_status = (order.get("nimbuspost_status") or "").lower()
+        if np_status in SHIPPED_STATUSES:
+            raise HTTPException(status_code=400, detail="This order has already been picked up by the courier and can no longer be cancelled.")
+
+        # ── 1. Cancel the courier shipment (full / legacy orders only) ──
+        shipment_cancelled = False
+        if not order_is_self_ship(order):
+            awb = order.get("nimbuspost_awb")
+            if not awb and order.get("shipping_status") == "creating":
+                raise HTTPException(status_code=409, detail="Your order is being prepared for shipping right now. Please try again in a minute.")
+            if awb and order.get("shipping_status") != "cancelled" and np_status != "cancelled":
+                if not nimbuspost_is_configured():
+                    raise HTTPException(status_code=503, detail="We couldn't cancel the shipment right now. Please try again shortly.")
+                result = await run_blocking(cancel_shipment, str(awb), "Cancelled by customer")
+                if not result.get("ok"):
+                    logger.warning(
+                        f"Customer cancel of order {order_id} blocked: NimbusPost refused AWB {awb} "
+                        f"({result.get('error_code')}: {result.get('error')})"
+                    )
+                    raise HTTPException(
+                        status_code=409,
+                        detail="We couldn't cancel the shipment. If the courier has already picked it up, the order can't be cancelled; otherwise please try again in a few minutes.",
+                    )
+                shipment_cancelled = True
+
+        # ── 2. Mark the order cancelled (guarded) ──
         updates = {"status": "cancelled"}
+        if shipment_cancelled:
+            updates["shipping_status"] = "cancelled"
         payment_captured = order.get("payment_type") == "cashfree" and order.get("payment_status") == "verified"
         if payment_captured:
             updates["refund_status"] = "pending"
 
-        # Restore the stock that was decremented when this order was placed —
-        # guarded by stock_restored so a cancel that somehow runs twice (or
-        # runs after some other path already restored it) never double-credits
-        # the product's stock.
-        if not order.get("stock_restored"):
-            if await _restore_order_stock(order):
-                updates["stock_restored"] = True
+        upd = await run_query(
+            supabase_admin.table("orders").update(updates)
+            .eq("id", order_id).not_.in_("status", list(NON_CANCELLABLE_STATUSES))
+        )
+        if not upd.data:
+            raise HTTPException(status_code=409, detail="This order was just updated and can no longer be cancelled.")
 
-        await run_query(supabase_admin.table("orders").update(updates).eq("id", order_id))
-        logger.info(f"Order {order_id} cancelled by customer {customer['sub']} (refund_pending={payment_captured})")
+        # ── 3. Restore stock (guarded by stock_restored, never double-credits) ──
+        if not order.get("stock_restored") and await _restore_order_stock(order):
+            await run_query(supabase_admin.table("orders").update({"stock_restored": True}).eq("id", order_id))
+
+        logger.info(
+            f"Order {order_id} cancelled by customer {customer['sub']} "
+            f"(refund_pending={payment_captured}, shipment_cancelled={shipment_cancelled})"
+        )
 
         await cache_delete("admin:dashboard")
         await cache_delete("analytics:overview")
         await cache_delete("orders:recent")
+        sk_id = order.get("shopkeeper_id")
+        if sk_id:
+            from routers.shopkeeper_payouts import clear_shopkeeper_payout_cache  # lazy: avoids import cycles
+            await clear_shopkeeper_payout_cache(sk_id)
 
         _fire_and_forget(
             notify_admins(
                 "order_cancelled",
                 "Order cancelled by customer",
                 f"{order.get('customer_name')} cancelled their order for {order.get('product_name')}."
+                + (" Courier shipment was cancelled automatically." if shipment_cancelled else "")
                 + (" Payment was already captured — refund needs review." if payment_captured else ""),
                 link="/admin/orders",
                 order_id=order_id,
@@ -1430,6 +1485,20 @@ async def cancel_order(order_id: str, request: Request, customer=Depends(require
             ),
             f"admin order_cancelled notification for {order_id}",
         )
+        # No customer name/phone/address here: the shop only gets the item.
+        if sk_id:
+            _fire_and_forget(
+                notify_shopkeeper(
+                    sk_id,
+                    "order_cancelled",
+                    "Order cancelled by customer",
+                    f"The order for {order.get('product_name')} ({order.get('size')} / {order.get('color')}) was cancelled. Please do not ship it.",
+                    link="/shopkeeper/orders",
+                    order_id=order_id,
+                    product_id=order.get("product_id"),
+                ),
+                f"shopkeeper order_cancelled notification for {order_id}",
+            )
 
         return {"success": True, "status": "cancelled", "refund_status": updates.get("refund_status", order.get("refund_status"))}
     except HTTPException:

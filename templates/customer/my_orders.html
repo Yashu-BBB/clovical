@@ -863,6 +863,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
             <span class="order-payment-line">
               ${paymentLabel} · <span class="badge ${paymentStatusOk ? 'badge-success' : 'badge-muted'}">${o.payment_status}</span>
             </span>
+            ${o.cancellable ? `<button class="btn btn-outline btn-sm" onclick="event.stopPropagation(); cancelOrder('${o.id}', this)">Cancel</button>` : ""}
           </div>
           ${trackingLine}
         </div>`;
@@ -919,7 +920,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
       if (o.cancellable) {
         cancelSection = `
           <div style="margin-top:18px;padding-top:16px;border-top:1px solid var(--border)">
-            <button class="btn btn-outline btn-block" onclick="cancelOrder('${o.id}')">Cancel Order</button>
+            <button class="btn btn-outline btn-block" onclick="cancelOrder('${o.id}', this)">Cancel Order</button>
           </div>`;
       }
 
@@ -965,14 +966,16 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
       `;
     }
 
-    async function cancelOrder(orderId) {
+    async function cancelOrder(orderId, btn) {
       if (!confirm("Cancel this order? This cannot be undone.")) return;
+      if (btn) btn.disabled = true;
       try {
         await apiFetch(`/api/orders/${orderId}/cancel`, { method: "POST" });
         showToast("Order cancelled", "warning");
         closeOrderDetail();
         loadOrders();
       } catch (e) {
+        if (btn) btn.disabled = false;
         showToast(e.message || "Couldn't cancel this order", "error");
       }
     }
