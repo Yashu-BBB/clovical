@@ -954,3 +954,26 @@ footer {
   border-radius: 4px;
   letter-spacing: 0.04em;
 }
+
+/* Sold-out lines in the cart and the checkout summary: still visible, greyed out. */
+.is-sold-out .cart-item-img,
+.is-sold-out .order-item-img { filter: grayscale(1); opacity: 0.45; }
+.is-sold-out .cart-item-name,
+.is-sold-out .cart-item-meta,
+.is-sold-out .order-item-name,
+.is-sold-out .order-item-meta { color: #9A9A9A; }
+.is-sold-out .cart-item-price,
+.is-sold-out .order-item-price { color: #9A9A9A; text-decoration: line-through; }
+.sold-out-label {
+  display: inline-block;
+  margin: 4px 0 10px;
+  padding: 2px 8px;
+  border: 1px solid #E5B4B4;
+  background: #FDF3F3;
+  color: #8A2B2B;
+  border-radius: 4px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}

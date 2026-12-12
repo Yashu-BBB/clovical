@@ -225,3 +225,87 @@ def prune_variant_stock(variant_stock: dict, colors: list, sizes: list) -> dict:
             if kept:
                 out[c] = kept
     return out
+
+
+# ─── what can be bought right now (cart stock check + create_order pre-check) ──
+
+def available_units(product: dict | None, color: str, size: str) -> int:
+    """Units of this exact colour + size that can be bought right now (never < 0).
+
+    Mirrors the checks create_order() makes at order time, so the storefront and
+    the order agree:
+      - colour-first product: the colour/size count (a pair that is not stocked
+        at all is 0), and never more than the product total;
+      - legacy product: the product total, further limited by size_stock[size]
+        and color_stock[color] where those are tracked (a size or colour that is
+        not tracked does not limit anything).
+    A missing product is 0.
+    """
+    if not product:
+        return 0
+    stock = product.get("stock")
+    total = int(stock) if isinstance(stock, (int, float)) and not isinstance(stock, bool) else 0
+    if uses_variant_stock(product):
+        n = variant_count(product.get("variant_stock"), color, size)
+        return max(0, min(total, n)) if n is not None else 0
+    limit = total
+    for tracked, key in ((product.get("size_stock"), size), (product.get("color_stock"), color)):
+        if isinstance(tracked, dict) and key in tracked and tracked[key] is not None:
+            try:
+                limit = min(limit, int(tracked[key]))
+            except (TypeError, ValueError):
+                pass
+    return max(0, limit)
+
+
+def _take_units(p: dict, color: str, size: str, n: int) -> None:
+    """Deducts n units from an allocate_stock() working copy (never below 0)."""
+    p["stock"] = max(0, int(p.get("stock") or 0) - n)
+    if uses_variant_stock(p):
+        p["variant_stock"] = apply_variant_delta(p["variant_stock"], color, size, -n)
+        return
+    for field, key in (("size_stock", size), ("color_stock", color)):
+        m = p.get(field)
+        if isinstance(m, dict) and key in m and m[key] is not None:
+            m[key] = max(0, int(m[key]) - n)
+
+
+def allocate_stock(products: dict, lines: list) -> list:
+    """Splits each product's stock across the cart lines, IN CART ORDER, and
+    returns how many units each line can actually get (0 .. its qty), in the
+    same order as `lines`.
+
+    Lines can share stock: two colours of a legacy product share `stock` and
+    `size_stock`, two sizes share `color_stock`, and a duplicate line shares
+    everything. Checking each line on its own would count the same unit twice,
+    so every line is checked against what the earlier lines left over. The rows
+    in `products` are never modified.
+
+    products: {product_id (lower-case string): row with stock, size_stock,
+               color_stock, variant_stock}
+    lines:    [{"id": ..., "size": ..., "color": ..., "qty": int}, ...]
+    """
+    work: dict = {}
+    granted: list = []
+    for line in lines:
+        pid = str(line.get("id", "")).lower()
+        src = products.get(pid)
+        if src is None:
+            granted.append(0)
+            continue
+        p = work.get(pid)
+        if p is None:
+            p = work[pid] = {
+                "stock": src.get("stock"),
+                "variant_stock": {c: (dict(s) if isinstance(s, dict) else s)
+                                  for c, s in (src.get("variant_stock") or {}).items()},
+                "size_stock": dict(src.get("size_stock") or {}),
+                "color_stock": dict(src.get("color_stock") or {}),
+            }
+        color, size = line.get("color"), line.get("size")
+        qty = max(0, int(line.get("qty") or 1))
+        n = min(qty, available_units(p, color, size))
+        granted.append(n)
+        if n > 0:
+            _take_units(p, color, size, n)
+    return granted

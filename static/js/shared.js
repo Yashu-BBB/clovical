@@ -54,7 +54,10 @@ async function apiFetch(url, options = {}) {
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: "Request failed" }));
-    throw new Error(err.detail || `HTTP ${res.status}`);
+    const e = new Error(err.detail || `HTTP ${res.status}`);
+    e.status = res.status;
+    e.data = err;   // full error body (e.g. the checkout's `sold_out` list)
+    throw e;
   }
   return await res.json();
 }
@@ -95,12 +98,84 @@ const Cart = {
     this.save(items);
   },
   count() { return this.get().reduce((s, i) => s + (i.qty || 1), 0); },
-  total() { return this.get().reduce((s, i) => s + i.price * (i.qty || 1), 0); },
+  // Sold-out lines stay in the cart (greyed out) but are never bought or charged.
+  // The set is filled by StockCheck below and lives in memory only: it is never
+  // saved to localStorage or synced to the server, so it can't go stale.
+  soldOut: new Set(),
+  _key(i) { return JSON.stringify([String(i.id).toLowerCase(), i.size, i.color]); },
+  isSoldOut(i) { return this.soldOut.has(this._key(i)); },
+  payable() { return this.get().filter(i => !this.isSoldOut(i)); },
+  total() { return this.payable().reduce((s, i) => s + i.price * (i.qty || 1), 0); },
   // Emptying only localStorage is NOT enough for a logged-in customer: the
   // server still holds the old cart, and CartSync.init() merges it back into
   // the browser on the next page load (that is why ordered items reappeared).
   // So the empty cart is pushed to the server right away as well.
   clear() { localStorage.removeItem("clovical_cart"); updateCartBadge(); CartSync.pushCleared(); }
+};
+
+// ─── Stock check (sold-out lines) ─────────────────────────────────────────
+// Nothing is reserved when an item is added to the cart, so a line can sell out
+// (or run short) before it is bought. This asks the server how many units of
+// each EXACT colour + size are left (public endpoint, so guests too), marks
+// sold-out lines in Cart.soldOut (they stay in the cart, greyed out) and lowers
+// the qty of lines that have fewer units left than the cart holds.
+const StockCheck = {
+  // Returns { lowered, soldOut }, or null if the check failed. Failing open is
+  // safe: create_order checks stock again when the order is placed.
+  async run() {
+    const sent = Cart.get().slice(0, 20);
+    if (!sent.length) { Cart.soldOut.clear(); return { lowered: [], soldOut: [] }; }
+    let res;
+    try {
+      res = await apiFetch("/api/products/stock-check", {
+        method: "POST",
+        body: JSON.stringify({ items: sent.map(i => ({ id: i.id, size: i.size, color: i.color, qty: i.qty || 1 })) }),
+      });
+    } catch (e) { return null; }
+    const rows = (res && res.items) || [];
+    Cart.soldOut.clear();
+    return this._apply(sent.map((i, idx) => ({
+      id: i.id, size: i.size, color: i.color,
+      available: rows[idx] && typeof rows[idx].available === "number" ? rows[idx].available : null,
+    })));
+  },
+
+  // The `sold_out` list from a 409 on /api/orders/create:
+  // [{ product_id, size, color, available }]
+  applyShortages(list) {
+    return this._apply((list || []).map(s => ({ id: s.product_id, size: s.size, color: s.color, available: s.available })));
+  },
+
+  // available <= 0 -> sold out; 0 < available < qty -> qty lowered to available.
+  _apply(pairs) {
+    const cart = Cart.get();
+    const lowered = [], soldOut = [];
+    let changed = false;
+    pairs.forEach(p => {
+      if (p.available === null || p.available === undefined) return;
+      const key = Cart._key(p);
+      const item = cart.find(i => Cart._key(i) === key);
+      if (!item) return;
+      const want = item.qty || 1;
+      if (p.available <= 0) {
+        Cart.soldOut.add(key);
+        soldOut.push(item);
+      } else if (p.available < want) {
+        lowered.push({ item, from: want, to: p.available });
+        item.qty = p.available;
+        changed = true;
+      }
+    });
+    if (changed) Cart.save(cart);
+    return { lowered, soldOut };
+  },
+
+  // Tells the customer about every qty that was lowered. (Sold-out lines are
+  // shown on the page itself, so they get no toast here.)
+  notify(r) {
+    ((r && r.lowered) || []).forEach(l =>
+      showToast(`Only ${l.to} left of ${l.item.name} (${l.item.size}, ${l.item.color}). Quantity lowered from ${l.from}.`, "warning"));
+  },
 };
 
 // ─── Wishlist ─────────────────────────────────────────────────────────────

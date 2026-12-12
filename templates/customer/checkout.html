@@ -852,19 +852,19 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
     // COD allowed).
     let planFlags = {};
     function flagFor(item) { return planFlags[String(item.id).toLowerCase()] || { can_order: true, ships_itself: false, prepaid_only: false }; }
-    function unorderableItems() { return Cart.get().filter(i => !flagFor(i).can_order); }
+    function unorderableItems() { return Cart.payable().filter(i => !flagFor(i).can_order); }
     // Payment is chosen once per checkout: ONE item from a prepaid-only shop
     // switches COD off for the whole cart (mirrors create_order()).
-    function codBlocked() { return Cart.get().some(i => flagFor(i).can_order && flagFor(i).prepaid_only); }
+    function codBlocked() { return Cart.payable().some(i => flagFor(i).can_order && flagFor(i).prepaid_only); }
     // Units that clovical delivers (everything except self-shipped shops' items)
     function chargeableUnits() {
-      return Cart.get().reduce((n, i) => n + (flagFor(i).ships_itself ? 0 : (i.qty || 1)), 0);
+      return Cart.payable().reduce((n, i) => n + (flagFor(i).ships_itself ? 0 : (i.qty || 1)), 0);
     }
     // Self-ship shops set their own delivery fee. It is charged ONCE per shop in
     // the cart (no item surcharge, no COD surcharge) — mirrors create_order().
     function selfShipFeeList() {
       const perShop = {};
-      Cart.get().forEach(i => {
+      Cart.payable().forEach(i => {
         const f = flagFor(i);
         if (f.ships_itself && f.can_order) {
           const key = f.shop_key || String(i.id).toLowerCase();
@@ -904,8 +904,22 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
       renderSummary();
     }
 
+    // Sold-out / low-stock check for the exact colour + size of every cart line
+    // (see StockCheck in shared.js). Runs for guests too; the summary below only
+    // draws once the customer is logged in.
+    async function loadStock() {
+      const r = await StockCheck.run();
+      if (r) StockCheck.notify(r);   // null = check failed; the server checks again on order
+      if (currentCustomer) renderSummary();
+    }
+
     function renderUnorderableAlert() {
       const el = document.getElementById("unorderable-alert");
+      if (Cart.get().length && !Cart.payable().length) {
+        el.innerHTML = `Everything in your cart is sold out right now. <a href="/cart" style="color:inherit;text-decoration:underline;font-weight:600">Go to cart</a> to remove it.`;
+        el.style.display = "block";
+        return;
+      }
       const bad = unorderableItems();
       if (!bad.length) { el.style.display = "none"; el.innerHTML = ""; return; }
       const names = [...new Set(bad.map(i => i.name))].map(escapeHtml).join(", ");
@@ -1024,6 +1038,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
       } else {
         currentCustomer = null;
         showLoginGate();
+        loadStock();
       }
     }
 
@@ -1040,6 +1055,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
       renderOrderTurnstile();
       loadDeliveryFee();
       loadPlanFlags();
+      loadStock();
       renderSummary();
 
       // ─── GA4: begin_checkout ────────────────────────────────────────
@@ -1262,12 +1278,13 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
       applyPaymentRules();
 
       document.getElementById("summary-items").innerHTML = items.map(item => `
-        <div class="order-item">
+        <div class="order-item${Cart.isSoldOut(item) ? " is-sold-out" : ""}">
           <img class="order-item-img" src="${item.image || '/static/images/placeholder.svg'}" alt="${item.name}">
           <div class="order-item-info">
             <div class="order-item-name">${item.name}</div>
             <div class="order-item-meta">
               ${item.size} · ${item.color} · Qty ${item.qty || 1}
+              ${Cart.isSoldOut(item) ? `<br><span class="sold-out-label">Sold out</span>` : ""}
               ${flagFor(item).ships_itself ? `<br><span style="color:var(--muted);font-size:0.72rem">Delivered by the shop</span>` : ""}
               ${!flagFor(item).can_order ? `<br><span style="color:#8A2B2B;font-size:0.72rem;font-weight:600">Can't be ordered online</span>` : ""}
             </div>
@@ -1448,7 +1465,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
 
     function updateOrderButtonState() {
       const btn = document.getElementById("order-btn");
-      btn.disabled = !(turnstileOrderVerified && selectedPaymentMethod) || unorderableItems().length > 0;
+      btn.disabled = !(turnstileOrderVerified && selectedPaymentMethod) || unorderableItems().length > 0 || Cart.payable().length === 0;
     }
 
     // ═══════════════════════════════════════════════════════════════════
@@ -1517,8 +1534,8 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
       if (!turnstileOrderVerified || !turnstileOrderToken) { onTurnstileError(); return; }
       if (!validate()) return;
 
-      const items = Cart.get();
-      if (!items.length) { showToast("Cart is empty", "error"); return; }
+      const items = Cart.payable();   // sold-out lines are never ordered
+      if (!items.length) { showToast(Cart.get().length ? "Everything in your cart is sold out" : "Cart is empty", "error"); return; }
       if (unorderableItems().length) { renderUnorderableAlert(); showToast("Some items can't be ordered online. Please remove them from your cart.", "error"); return; }
 
       const btn = document.getElementById("order-btn");
@@ -1601,7 +1618,20 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
         showToast("Order placed successfully!", "success");
         setTimeout(() => { window.location = "/my-orders"; }, 1800);
       } catch (e) {
-        showToast(e.message || "Failed to place order", "error");
+        const shortages = e && e.data && e.data.sold_out;
+        if (shortages && shortages.length) {
+          // Something sold out (or ran short) while ordering: show the same
+          // greyed-out state as the cart and let the customer place the rest.
+          const r = StockCheck.applyShortages(shortages);
+          StockCheck.notify(r);
+          if (r.soldOut.length) {
+            const names = [...new Set(r.soldOut.map(i => i.name))].join(", ");
+            showToast(`${names} just sold out and ${r.soldOut.length === 1 ? "was" : "were"} left out of your order. Please check it and place it again.`, "error");
+          }
+          renderSummary();
+        } else {
+          showToast(e.message || "Failed to place order", "error");
+        }
         // The server may have refused a showcase item, or COD for a prepaid-only
         // item, that the page didn't know about yet. The toast above already
         // shows the server's message; refreshing the flags updates the alert box

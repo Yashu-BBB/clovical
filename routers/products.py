@@ -16,7 +16,7 @@ from utils.auth_utils import require_admin
 from utils.notifications import check_out_of_stock
 from utils.stock_utils import (
     derive_total_stock, derive_total_from_variants, uses_variant_stock,
-    merge_variant_stock_update, prune_variant_stock,
+    merge_variant_stock_update, prune_variant_stock, allocate_stock,
 )
 from utils.image_utils import compress_to_webp
 from utils.plans import (
@@ -287,6 +287,57 @@ async def products_orderability(request: Request, body: OrderabilityRequest):
     except Exception as e:
         logger.error(f"Orderability lookup failed: {e}", exc_info=True)
         raise HTTPException(status_code=503, detail="Could not check these items right now. Please try again.")
+
+
+class StockCheckLine(BaseModel):
+    id: str
+    size: str
+    color: str
+    qty: int = 1
+
+
+class StockCheckRequest(BaseModel):
+    items: List[StockCheckLine]
+
+
+@router.post("/stock-check")
+@limiter.limit("60/minute")
+async def products_stock_check(request: Request, body: StockCheckRequest):
+    """Public, no-auth (guests included): for each cart line, how many units of
+    that exact colour + size can be bought right now.
+
+    Lines are answered IN THE ORDER SENT and share stock the way create_order()
+    will: lines of one product draw from the same stock / size_stock /
+    color_stock, so the same unit is never offered to two lines.
+    `available` is capped at the line's own qty, so exact stock levels are never
+    exposed; 0 means sold out. Nothing is reserved.
+    """
+    lines = body.items[:20]
+    norm = []
+    for l in lines:
+        try:
+            pid = str(uuid.UUID(str(l.id)))
+        except (ValueError, AttributeError, TypeError):
+            pid = ""
+        norm.append({"id": pid, "size": l.size, "color": l.color, "qty": max(1, min(int(l.qty), 100))})
+    pids = list(dict.fromkeys(n["id"] for n in norm if n["id"]))
+    rows = {}
+    if pids:
+        try:
+            res = await run_query(
+                supabase_admin.table("products")
+                .select("id,stock,size_stock,color_stock,variant_stock")
+                .in_("id", pids)
+            )
+            rows = {str(r["id"]).lower(): r for r in (res.data or [])}
+        except Exception as e:
+            logger.error(f"Stock check failed: {e}", exc_info=True)
+            raise HTTPException(status_code=503, detail="Could not check stock right now. Please try again.")
+    granted = allocate_stock(rows, norm)
+    return {"items": [
+        {"id": l.id, "size": l.size, "color": l.color, "available": g}
+        for l, g in zip(lines, granted)
+    ]}
 
 
 @router.get("/{product_id}")

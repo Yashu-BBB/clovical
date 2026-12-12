@@ -403,7 +403,9 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
       el.innerHTML = parts.join("<br>");
       el.style.display = parts.length ? "block" : "none";
       const btn = document.getElementById("checkout-btn");
-      if (btn) { btn.style.opacity = names.length ? "0.5" : ""; btn.style.pointerEvents = names.length ? "none" : ""; }
+      // Also off when every line is sold out: there is nothing to buy.
+      const off = names.length > 0 || (Cart.get().length > 0 && Cart.payable().length === 0);
+      if (btn) { btn.style.opacity = off ? "0.5" : ""; btn.style.pointerEvents = off ? "none" : ""; }
     }
 
     function removeUnorderable() {
@@ -443,32 +445,38 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
       cartContent.style.display = "grid";
       emptyCart.style.display = "none";
 
-      document.getElementById("cart-items").innerHTML = items.map((item, idx) => `
-        <div class="cart-item">
+      document.getElementById("cart-items").innerHTML = items.map((item, idx) => {
+        const sold = Cart.isSoldOut(item);
+        return `
+        <div class="cart-item${sold ? " is-sold-out" : ""}">
           <img class="cart-item-img" src="${item.image || '/static/images/placeholder.svg'}" alt="${item.name}">
           <div class="cart-item-info">
             <div class="cart-item-name">${item.name}</div>
             <div class="cart-item-meta">Size: ${item.size} &middot; Colour: ${item.color}</div>
             ${isBlocked(item) ? `<div style="color:#8A2B2B;font-size:0.78rem;font-weight:600;margin-top:4px">Can't be ordered online — please visit the shop</div>` : ""}
+            ${sold ? `<div class="sold-out-label">Sold out</div>` : ""}
             <div class="qty-row">
-              <div class="qty-ctrl">
+              ${sold ? "" : `<div class="qty-ctrl">
                 <button class="qty-btn" onclick="changeQty(${idx}, -1)">−</button>
                 <span class="qty-num">${item.qty || 1}</span>
                 <button class="qty-btn" onclick="changeQty(${idx}, 1)">+</button>
-              </div>
+              </div>`}
               <button class="remove-btn" onclick="removeItem('${item.id}','${item.size}','${item.color}')">Remove</button>
             </div>
           </div>
           <div class="cart-item-price">${formatPrice(item.price * (item.qty || 1))}</div>
         </div>
-      `).join("");
+      `;
+      }).join("");
 
-      document.getElementById("summary-rows").innerHTML = items.map(i => `
+      // Sold-out lines stay in the list above but are left out of the summary and the total.
+      const buyable = Cart.payable();
+      document.getElementById("summary-rows").innerHTML = buyable.length ? buyable.map(i => `
         <div class="summary-row">
           <span>${i.name} × ${i.qty || 1}</span>
           <span style="color:var(--off-white);font-weight:500">${formatPrice(i.price * (i.qty || 1))}</span>
         </div>
-      `).join("");
+      `).join("") : `<div class="summary-row"><span>Nothing available to order</span></div>`;
 
       document.getElementById("total-price").textContent = formatPrice(Cart.total());
     }
@@ -486,8 +494,17 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
       showToast("Item removed", "warning");
     }
 
+    // Sold-out / low-stock check for the exact colour + size of every line (guests too).
+    async function checkStock() {
+      const r = await StockCheck.run();
+      if (!r) return;   // check failed: the server checks again when the order is placed
+      StockCheck.notify(r);
+      renderCart();
+    }
+
     renderCart();
     checkCart();
+    checkStock();
   </script>
 </body>
 </html>

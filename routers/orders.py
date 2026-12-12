@@ -6,6 +6,7 @@ import logging
 from typing import Literal
 from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, Request, HTTPException, Depends, UploadFile, File
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from slowapi import Limiter
 from slowapi.util import get_remote_address
@@ -22,6 +23,7 @@ from utils.cache import cache_get, cache_set, cache_delete, two_layer_get, two_l
 from utils.notifications import notify_admins, notify_shopkeeper, notify_customer, check_out_of_stock
 from utils.stock_utils import (
     uses_variant_stock, variant_count, apply_variant_delta, derive_total_from_variants,
+    available_units, allocate_stock,
 )
 from utils.sms_utils import send_order_sms
 from utils.plans import (
@@ -887,6 +889,26 @@ async def _replay_idempotent_order(customer: dict, key: str, expected_units: int
     return response
 
 
+def _sold_out_response(lines: list) -> JSONResponse:
+    """409 the checkout page understands. `sold_out` lists the cart lines that
+    can't be ordered as asked: [{product_id, size, color, available}], where
+    available is how many units can still be ordered (0 = sold out).
+    `detail` stays a plain string, like every other error from this router."""
+    return JSONResponse(
+        status_code=409,
+        content={
+            "detail": (
+                "An item in your cart just sold out or has less stock than you wanted. "
+                "We've updated your order — please review it and place it again."
+                if len(lines) == 1 else
+                "Some items in your cart just sold out or have less stock than you wanted. "
+                "We've updated your order — please review it and place it again."
+            ),
+            "sold_out": lines,
+        },
+    )
+
+
 @router.post("/create")
 @limiter.limit("5/minute")
 async def create_order(order: OrderRequest, request: Request, customer=Depends(require_customer)):
@@ -1052,6 +1074,35 @@ async def create_order(order: OrderRequest, request: Request, customer=Depends(r
                 ),
             )
 
+    # ── Stock pre-check (read-only) ──────────────────────────────────────
+    # Each product's stock is shared out across the cart lines IN CART ORDER
+    # (allocate_stock), so lines that share stock / size_stock / color_stock
+    # (legacy products) can't count the same unit twice. Nothing is inserted or
+    # decremented here: the atomic decrement in the loop below stays the real
+    # guard against races. Any short line -> one 409 listing all of them, so the
+    # checkout page can show the same greyed-out "Sold out" state and the
+    # customer can place the rest.
+    try:
+        stock_res = await run_query(
+            supabase_admin.table("products")
+            .select("id,stock,size_stock,color_stock,variant_stock")
+            .in_("id", list(dict.fromkeys(item_pids)))
+        )
+    except Exception as e:
+        logger.error(f"Stock pre-check failed during create_order: {e}", exc_info=True)
+        raise HTTPException(status_code=503, detail="We couldn't check stock right now. Please try again in a moment.")
+    stock_rows = {str(r["id"]).lower(): r for r in (stock_res.data or [])}
+    granted = allocate_stock(stock_rows, [
+        {"id": pid, "size": line.size, "color": line.color, "qty": line.qty}
+        for pid, line in zip(item_pids, order.items)
+    ])
+    short_lines = [
+        {"product_id": line.product_id, "size": line.size, "color": line.color, "available": got}
+        for line, got in zip(order.items, granted) if got < line.qty
+    ]
+    if short_lines:
+        return _sold_out_response(short_lines)
+
     mode_by_pid = {
         pid: delivery_mode_for_plan(plan_by_pid[pid]["plan"]) if pid in plan_by_pid else MODE_LEGACY
         for pid in item_pids
@@ -1153,35 +1204,22 @@ async def create_order(order: OrderRequest, request: Request, customer=Depends(r
                 raise HTTPException(status_code=404, detail="One of the products in your cart could not be found.")
 
             prod = prod_res.data
-            if not prod or prod["stock"] < cart_item.qty:
+            # Same stock rules as the pre-check above (available_units), run again
+            # on the row fetched just now. This only trips if stock moved after
+            # the pre-check (a concurrent order); the customer then gets the same
+            # sold-out state instead of a plain error.
+            have = available_units(prod, cart_item.color, cart_item.size)
+            if have < cart_item.qty:
                 await _rollback_created_lines()
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"'{prod['name'] if prod else cart_item.product_id}' doesn't have enough stock for the quantity in your cart."
-                )
+                return _sold_out_response([{
+                    "product_id": cart_item.product_id, "size": cart_item.size,
+                    "color": cart_item.color, "available": have,
+                }])
 
             size_stock_map = prod.get("size_stock") or {}
             color_stock_map = prod.get("color_stock") or {}
             variant_mode = uses_variant_stock(prod)
             variant_map = prod.get("variant_stock") or {}
-            if variant_mode:
-                # Colour-first product: stock is checked for this exact colour + size.
-                have = variant_count(variant_map, cart_item.color, cart_item.size)
-                if have is None:
-                    await _rollback_created_lines()
-                    raise HTTPException(status_code=400, detail=f"'{prod['name']}' isn't available in {cart_item.color} / size {cart_item.size}.")
-                if have < cart_item.qty:
-                    await _rollback_created_lines()
-                    raise HTTPException(status_code=400, detail=f"{cart_item.color} / size {cart_item.size} doesn't have enough stock for {prod['name']}")
-            else:
-                if cart_item.size in size_stock_map and size_stock_map[cart_item.size] is not None \
-                        and size_stock_map[cart_item.size] < cart_item.qty:
-                    await _rollback_created_lines()
-                    raise HTTPException(status_code=400, detail=f"Size '{cart_item.size}' doesn't have enough stock for {prod['name']}")
-                if cart_item.color in color_stock_map and color_stock_map[cart_item.color] is not None \
-                        and color_stock_map[cart_item.color] < cart_item.qty:
-                    await _rollback_created_lines()
-                    raise HTTPException(status_code=400, detail=f"Colour '{cart_item.color}' doesn't have enough stock for {prod['name']}")
 
             # Main product photo, denormalized onto the order so it stays
             # correct even if the product is later edited or removed.
@@ -1300,10 +1338,28 @@ async def create_order(order: OrderRequest, request: Request, customer=Depends(r
                 await run_query(supabase_admin.table("orders").delete().in_("id", order_ids))
                 logger.warning(f"Stock race condition detected for {cart_item.product_id} — rolling back whole checkout")
                 await _rollback_created_lines()
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"'{prod['name']}' just went out of stock. Please review your cart and try again."
-                )
+                # Another order got there first. Report this line the same way as
+                # above, with whatever is still left.
+                try:
+                    fresh = await run_query(
+                        supabase_admin.table("products")
+                        .select("id,stock,size_stock,color_stock,variant_stock")
+                        .eq("id", cart_item.product_id).single()
+                    )
+                    left = available_units(fresh.data, cart_item.color, cart_item.size)
+                except Exception:
+                    left = 0
+                if left >= cart_item.qty:
+                    # Stock for THIS colour/size is fine; the product row was just
+                    # touched by another order (e.g. a different size). Retry works.
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Another order was being placed at the same moment. Please try placing your order again.",
+                    )
+                return _sold_out_response([{
+                    "product_id": cart_item.product_id, "size": cart_item.size,
+                    "color": cart_item.color, "available": left,
+                }])
 
             mem_clear_pattern("product:")
             await cache_clear_pattern("products:*")
