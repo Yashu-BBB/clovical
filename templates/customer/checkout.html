@@ -1454,6 +1454,58 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
     // ═══════════════════════════════════════════════════════════════════
     // Place order
     // ═══════════════════════════════════════════════════════════════════
+    // ─── Idempotency key (one per checkout attempt) ─────────────────────
+    // A random UUID kept in sessionStorage and re-sent on every retry of the
+    // SAME checkout (double click, timeout, dropped connection, page reload),
+    // so the server can never create the same order twice. A new key is made
+    // only after an order was placed successfully, or when what is being
+    // ordered changes (cart contents, payment method, delivery details) —
+    // the key is stored together with a fingerprint of those, and a different
+    // fingerprint means a different checkout.
+    const IDEM_STORAGE_KEY = "clovical_checkout_idem";
+    let idemMemory = null;   // fallback if sessionStorage is blocked (private mode etc.)
+
+    function newIdempotencyKey() {
+      if (window.crypto && typeof window.crypto.randomUUID === "function") return window.crypto.randomUUID();
+      // Older browsers: build a v4 UUID from crypto.getRandomValues
+      const b = new Uint8Array(16);
+      (window.crypto || window.msCrypto).getRandomValues(b);
+      b[6] = (b[6] & 0x0f) | 0x40;
+      b[8] = (b[8] & 0x3f) | 0x80;
+      const h = Array.from(b, x => x.toString(16).padStart(2, "0")).join("");
+      return `${h.slice(0,8)}-${h.slice(8,12)}-${h.slice(12,16)}-${h.slice(16,20)}-${h.slice(20)}`;
+    }
+
+    function checkoutFingerprint(orderData) {
+      const lines = orderData.items
+        .map(i => `${i.product_id}|${i.size}|${i.color}|${i.qty}`)
+        .sort();
+      return JSON.stringify([
+        lines, orderData.payment_method,
+        orderData.customer_name, orderData.customer_phone,
+        orderData.address_line1, orderData.address_line2,
+        orderData.customer_city, orderData.customer_state, orderData.customer_pincode,
+      ]);
+    }
+
+    function getIdempotencyKey(fingerprint) {
+      let saved = idemMemory;
+      try {
+        const raw = sessionStorage.getItem(IDEM_STORAGE_KEY);
+        if (raw) saved = JSON.parse(raw);
+      } catch (e) {}
+      if (saved && saved.key && saved.fp === fingerprint) return saved.key;
+      saved = { key: newIdempotencyKey(), fp: fingerprint };
+      idemMemory = saved;
+      try { sessionStorage.setItem(IDEM_STORAGE_KEY, JSON.stringify(saved)); } catch (e) {}
+      return saved.key;
+    }
+
+    function clearIdempotencyKey() {
+      idemMemory = null;
+      try { sessionStorage.removeItem(IDEM_STORAGE_KEY); } catch (e) {}
+    }
+
     async function placeOrder() {
       // Hard block — never proceed without a signed-in session, a chosen
       // payment method, and a verified Turnstile token, regardless of how
@@ -1499,12 +1551,17 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
         captcha_token:    turnstileOrderToken,
         payment_method:   selectedPaymentMethod,
       };
+      // Same key for a retry of this exact checkout; a new one if it changed.
+      orderData.idempotency_key = getIdempotencyKey(checkoutFingerprint(orderData));
 
       try {
         const result = await apiFetch("/api/orders/create", {
           method: "POST",
           body: JSON.stringify(orderData)
         });
+
+        // The order exists now — the next checkout must use a fresh key.
+        clearIdempotencyKey();
 
         if (result.payment_method === "cashfree") {
           // Order + Cashfree session are already created server-side.
