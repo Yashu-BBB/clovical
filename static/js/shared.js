@@ -96,7 +96,11 @@ const Cart = {
   },
   count() { return this.get().reduce((s, i) => s + (i.qty || 1), 0); },
   total() { return this.get().reduce((s, i) => s + i.price * (i.qty || 1), 0); },
-  clear() { localStorage.removeItem("clovical_cart"); updateCartBadge(); }
+  // Emptying only localStorage is NOT enough for a logged-in customer: the
+  // server still holds the old cart, and CartSync.init() merges it back into
+  // the browser on the next page load (that is why ordered items reappeared).
+  // So the empty cart is pushed to the server right away as well.
+  clear() { localStorage.removeItem("clovical_cart"); updateCartBadge(); CartSync.pushCleared(); }
 };
 
 // ─── Wishlist ─────────────────────────────────────────────────────────────
@@ -207,17 +211,35 @@ const CartSync = {
     this._pushTimer = setTimeout(() => this._pushNow(), 800);
   },
 
-  async _pushNow() {
-    try {
-      const res = await apiFetch("/api/cart/mine", {
-        method: "PUT",
-        body: JSON.stringify({ cart: Cart.get(), wishlist: Wishlist.get() }),
-      });
-      this._dropRemoved(res && res.removed);
-    } catch (e) {
-      // Best-effort — localStorage already has the source of truth for
-      // this browser, so a failed sync just means it retries next change.
-    }
+  // Pushes are queued one after another, and each one reads the cart at the
+  // moment it actually runs — so an older push can never land after (and undo)
+  // a newer one, e.g. the empty cart sent right after a successful order.
+  _chain: Promise.resolve(),
+
+  _pushNow(options = {}) {
+    this._chain = this._chain.then(async () => {
+      try {
+        const res = await apiFetch("/api/cart/mine", {
+          method: "PUT",
+          body: JSON.stringify({ cart: Cart.get(), wishlist: Wishlist.get() }),
+          ...options,
+        });
+        this._dropRemoved(res && res.removed);
+      } catch (e) {
+        // Best-effort — localStorage already has the source of truth for
+        // this browser, so a failed sync just means it retries next change.
+      }
+    });
+    return this._chain;
+  },
+
+  // Called by Cart.clear(): cancels any waiting debounced push and sends the
+  // now-empty cart immediately. keepalive lets the request finish even if the
+  // page redirects straight away (checkout goes to /my-orders after ~2s).
+  pushCleared() {
+    if (this._loggedIn === false) return;   // guest: nothing on the server
+    clearTimeout(this._pushTimer);
+    return this._pushNow({ keepalive: true });
   },
 };
 
