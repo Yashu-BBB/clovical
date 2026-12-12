@@ -49,6 +49,15 @@
         <button type="button" class="atl-icon-btn" id="atl-search-toggle" aria-expanded="false" aria-controls="atl-search-bar" aria-label="Search products">
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="1.6"/><path d="m20 20-3.5-3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
         </button>
+        <span class="mscart" data-mscart data-cart-url="{{ clovical_base_url }}/cart" data-api="/cart-items">
+          <button type="button" class="atl-icon-btn mscart-btn" aria-expanded="false" aria-controls="mscart-panel" aria-haspopup="dialog" aria-label="Cart">
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 8h12l-1 12H7L6 8Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M9 8V7a3 3 0 0 1 6 0v1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            <span class="mscart-badge" hidden></span>
+          </button>
+          <div class="mscart-panel" id="mscart-panel" role="dialog" aria-label="Your cart" hidden></div>
+          <link rel="stylesheet" href="/static/microsites/cart.css?v={{ ASSET_V }}">
+          <script src="/static/microsites/cart.js?v={{ ASSET_V }}" defer></script>
+        </span>
       </div>
     </div>
 

@@ -25,9 +25,12 @@ import json
 import logging
 import os
 import re
+import uuid
 from typing import Optional
+from urllib.parse import unquote
 
 from utils.db import supabase_admin, run_query
+from utils.stock_utils import allocate_stock
 from utils.cache import (
     cache_get, cache_set, cache_clear_pattern, mem_clear_pattern,
     two_layer_get, two_layer_set, two_layer_clear_pattern,
@@ -61,7 +64,7 @@ MICROSITE_STATIC_PREFIX = "/static/microsites/"
 # template_id is stored per microsite. Unset/unknown values fall back to
 # "classic" so microsites created before the column existed still render.
 TEMPLATE_FILES = {
-    "classic": "microsites/microsite.html",
+    "classic": "microsites/microsites.html",
     "vantage": "microsites/microsite_vantage.html",
     "drft": "microsites/microsite_drft.html",
     "atelier": "microsites/microsite_atelier.html",
@@ -514,3 +517,134 @@ def build_structured_data(microsite: dict, locations: list, canonical_url: str) 
             store["hasMap"] = loc["maps_url"]
         blocks.append(store)
     return [ld_json(b) for b in blocks]
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 5. Cart panel  (GET /cart-items on a shop host)
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# The main site mirrors the cart into the "clovical_mc" cookie (static/js/
+# shared.js -> CartCookie): encodeURIComponent(JSON) of [[id, size, color, qty]]
+# lines, max 20. ANYONE can send any value for that cookie, so it is parsed
+# defensively and every fact in the response comes from the database, never
+# from the cookie (which only says WHICH products/variants and how many).
+#
+# Deliberately NOT cached: this reads the visitor's cart, so it never touches
+# get_page_data()'s memory/Redis layers.
+
+CART_COOKIE_NAME = "clovical_mc"
+CART_COOKIE_MAX_RAW = 4096        # bytes of cookie VALUE we are willing to parse
+CART_MAX_LINES = 20
+CART_MAX_QTY = 100                # same cap as /api/products/stock-check
+_CART_TEXT_MAX = 50               # size / colour labels
+
+# INTERNAL column list for this one query — it is NOT PUBLIC_PRODUCT_COLUMNS.
+# shopkeeper_id is needed to decide which shop a line belongs to, and
+# variant_stock is needed by allocate_stock(). Neither is ever returned: the
+# payload is built field by field in build_cart_payload().
+_CART_PRODUCT_COLUMNS = (
+    "id,name,image,images,our_price,shopkeeper_id,stock,size_stock,color_stock,variant_stock"
+)
+
+
+def parse_cart_cookie(raw) -> list:
+    """Untrusted cookie value -> [{"id", "size", "color", "qty"}], at most 20
+    clean lines. Anything malformed is dropped; this never raises."""
+    if not isinstance(raw, str) or not raw or len(raw) > CART_COOKIE_MAX_RAW:
+        return []
+    try:
+        data = json.loads(unquote(raw))
+    except (ValueError, RecursionError):
+        return []
+    if not isinstance(data, list):
+        return []
+    lines = []
+    for row in data[:CART_MAX_LINES]:
+        if not isinstance(row, list) or len(row) != 4:
+            continue
+        pid, size, color, qty = row
+        if not all(isinstance(x, str) for x in (pid, size, color)):
+            continue
+        if isinstance(qty, bool) or not isinstance(qty, int):
+            continue
+        if len(size) > _CART_TEXT_MAX or len(color) > _CART_TEXT_MAX:
+            continue
+        try:
+            pid = str(uuid.UUID(pid))
+        except (ValueError, AttributeError, TypeError):
+            continue
+        lines.append({"id": pid, "size": size, "color": color,
+                      "qty": max(1, min(CART_MAX_QTY, qty))})
+    return lines
+
+
+async def get_microsite_id_uncached(subdomain: str) -> Optional[str]:
+    """`id` only, straight from the DB (no page cache)."""
+    res = await run_query(
+        supabase_admin.table("microsites").select("id").eq("subdomain", subdomain.lower()).limit(1)
+    )
+    data = res.data or []
+    return data[0]["id"] if data else None
+
+
+async def get_shopkeeper_ids_uncached(microsite_id: str) -> list:
+    """The shop's shopkeeper_ids (its locations'), straight from the DB."""
+    res = await run_query(
+        supabase_admin.table("microsite_locations").select("shopkeeper_id").eq("microsite_id", microsite_id)
+    )
+    return _coerce_int_ids([r.get("shopkeeper_id") for r in (res.data or [])])
+
+
+def build_cart_payload(lines: list, product_rows: list, shop_shopkeeper_ids: list) -> dict:
+    """
+    lines: parse_cart_cookie() output, in cart order. product_rows: rows
+    selected with _CART_PRODUCT_COLUMNS. Returns
+
+        {"items": [this shop's lines, sold-out ones included],
+         "other_qty": units from every other shop (a bare number),
+         "total_qty": all of the above}
+
+    Lines whose product no longer exists are ignored everywhere. Only public
+    fields reach `items`.
+    """
+    products = {str(r["id"]).lower(): r for r in product_rows}
+    granted = allocate_stock(products, lines)       # same sharing rules as checkout
+    shop_ids = set(_coerce_int_ids(shop_shopkeeper_ids))
+
+    items, other_qty = [], 0
+    for line, got in zip(lines, granted):
+        p = products.get(line["id"])
+        if p is None:
+            continue
+        owner = _coerce_int_ids([p.get("shopkeeper_id")])
+        if owner and owner[0] in shop_ids:
+            price = _to_number(p.get("our_price"))
+            items.append({
+                "name": p.get("name"),
+                "image": _first_image(p),
+                "price": price,
+                "price_display": _format_price(price),
+                "size": line["size"],
+                "color": line["color"],
+                "qty": line["qty"],
+                "sold_out": got <= 0,
+            })
+        else:
+            other_qty += line["qty"]
+    mine = sum(i["qty"] for i in items)
+    return {"items": items, "other_qty": other_qty, "total_qty": mine + other_qty}
+
+
+EMPTY_CART_PAYLOAD = {"items": [], "other_qty": 0, "total_qty": 0}
+
+
+async def get_cart_payload(subdomain: str, lines: list) -> Optional[dict]:
+    """None if there is no such shop. `lines` must be non-empty."""
+    microsite_id = await get_microsite_id_uncached(subdomain)
+    if not microsite_id:
+        return None
+    shop_ids = await get_shopkeeper_ids_uncached(microsite_id)
+    pids = list(dict.fromkeys(l["id"] for l in lines))
+    res = await run_query(
+        supabase_admin.table("products").select(_CART_PRODUCT_COLUMNS).in_("id", pids)
+    )
+    return build_cart_payload(lines, res.data or [], shop_ids)

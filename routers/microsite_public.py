@@ -8,6 +8,8 @@ the rule "a shop host serves only /, /robots.txt, /sitemap.xml and its static
 assets" a guarantee rather than a convention: /admin, /api/*, /shopkeeper,
 /cart, /checkout, /my-orders, payment webhooks, /health ... are simply not
 reachable from a shop host, because the main routers are never consulted.
+(The one data endpoint a shop host serves is GET /cart-items, for the cart
+panel in the shop header.)
 """
 
 import logging
@@ -16,7 +18,7 @@ from typing import Optional
 from xml.sax.saxutils import escape as xml_escape
 
 from fastapi import Request
-from fastapi.responses import PlainTextResponse, Response
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 
 from routers.public import render, SITE_URL
 from utils import microsites as ms
@@ -83,6 +85,30 @@ async def _shop_page(request: Request, subdomain: str) -> Response:
     )
 
 
+# ─── Cart panel data ───────────────────────────────────────────────────────
+
+_NO_STORE = {"Cache-Control": "no-store"}
+
+
+async def _cart_items(request: Request, subdomain: str) -> Response:
+    """GET /cart-items — this visitor's cart, split into this shop's lines and
+    a bare quantity for every other shop. Reads the (untrusted) "clovical_mc"
+    cookie; never uses the shop page cache; never cacheable."""
+    lines = ms.parse_cart_cookie(request.cookies.get(ms.CART_COOKIE_NAME))
+    if not lines:                       # no cookie / nothing valid: no DB work at all
+        return JSONResponse(ms.EMPTY_CART_PAYLOAD, headers=_NO_STORE)
+    try:
+        payload = await ms.get_cart_payload(subdomain, lines)
+    except Exception as e:
+        # Handled here (not by the dispatcher's generic 503) so the error
+        # response is no-store too.
+        logger.error(f"Microsite cart-items failed [{subdomain}]: {e}", exc_info=True)
+        return JSONResponse({"detail": "Temporarily unavailable"}, status_code=503, headers=_NO_STORE)
+    if payload is None:
+        return JSONResponse({"detail": "Not Found"}, status_code=404, headers=_NO_STORE)
+    return JSONResponse(payload, headers=_NO_STORE)
+
+
 # ─── robots.txt / sitemap.xml (per shop host) ──────────────────────────────
 
 def _robots(subdomain: str) -> Response:
@@ -146,6 +172,8 @@ async def serve_microsite_host(request: Request, call_next, subdomain: Optional[
             response = _not_found()
         elif path == "/":
             response = await _shop_page(request, subdomain)
+        elif path == "/cart-items":
+            response = await _cart_items(request, subdomain)
         elif path == "/robots.txt":
             response = _robots(subdomain)
         elif path == "/sitemap.xml":

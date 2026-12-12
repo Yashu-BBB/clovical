@@ -1,0 +1,188 @@
+/* Cart icon + read-only cart panel for the shop microsite templates
+   (vantage, atelier, drft, classic). Loaded only by those templates, next to
+   the cart markup in their header. Neutral by default; the per-template blocks
+   at the bottom only borrow that template's accent colour. */
+
+.mscart {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  font-family: inherit;
+}
+
+.mscart .mscart-btn { position: relative; }
+.mscart .mscart-btn svg { display: block; }
+
+.mscart-badge {
+  position: absolute;
+  top: -5px;
+  right: -7px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  box-sizing: border-box;
+  border-radius: 9px;
+  background: #1b1b1b;
+  color: #fff;
+  font: 600 11px/18px "Work Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  text-align: center;
+  pointer-events: none;
+}
+.mscart-badge[hidden] { display: none; }
+
+/* ---- Panel ---- */
+.mscart-panel {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  z-index: 60;
+  width: 340px;
+  max-width: calc(100vw - 24px);
+  max-height: min(70vh, 480px);
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: 14px;
+  background: #fff;
+  color: #1b1b1b;
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+  font: 400 14px/1.4 "Work Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  letter-spacing: normal;
+  text-align: left;
+  text-transform: none;
+}
+.mscart-panel[hidden] { display: none; }
+.mscart-panel:focus { outline: none; }
+
+.mscart-title {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #6f6f6f;
+}
+
+.mscart-list { list-style: none; margin: 0; padding: 0; }
+.mscart-item {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 0;
+  border-top: 1px solid rgba(0, 0, 0, 0.08);
+}
+.mscart-item:first-child { border-top: 0; padding-top: 0; }
+.mscart-item.is-sold-out .mscart-thumb,
+.mscart-item.is-sold-out .mscart-name,
+.mscart-item.is-sold-out .mscart-meta { opacity: 0.5; }
+
+.mscart-thumb {
+  flex: 0 0 48px;
+  width: 48px;
+  height: 48px;
+  border-radius: 8px;
+  object-fit: cover;
+  background: #f1efec;
+}
+.mscart-info { min-width: 0; flex: 1; }
+.mscart-name {
+  margin: 0;
+  font-weight: 500;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.mscart-meta { margin: 2px 0 0; font-size: 12.5px; color: #6f6f6f; }
+.mscart-soldout {
+  margin-left: 6px;
+  font-weight: 600;
+  color: #a3222b;
+}
+
+.mscart-msg { margin: 4px 0 12px; color: #4a4a4a; }
+
+/* Selectors below are deliberately a notch more specific than a template's own
+   `.vtg a` / `.atl a` / `.drft a` link rules, so the panel looks the same everywhere. */
+.mscart a.mscart-other,
+.mscart a.mscart-view,
+.mscart .mscart-retry {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  text-align: center;
+  text-decoration: none;
+  font: inherit;
+}
+.mscart a.mscart-other {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f4f2ef;
+  color: #1b1b1b;
+  font-weight: 500;
+}
+.mscart a.mscart-other:hover { background: #ebe8e3; }
+.mscart a.mscart-view,
+.mscart .mscart-retry {
+  margin-top: 12px;
+  padding: 11px 14px;
+  border: 0;
+  border-radius: 999px;
+  background: #1b1b1b;
+  color: #fff;
+  font-weight: 600;
+  cursor: pointer;
+}
+.mscart a.mscart-view:hover,
+.mscart .mscart-retry:hover { opacity: 0.88; }
+.mscart a.mscart-view:focus-visible,
+.mscart .mscart-retry:focus-visible,
+.mscart a.mscart-other:focus-visible { outline: 2px solid #1b1b1b; outline-offset: 2px; }
+
+/* Narrow screens: a fixed sheet under the header instead of a 340px dropdown
+   (the button is not always at the right edge). cart.js sets --mscart-top. */
+@media (max-width: 480px) {
+  .mscart-panel {
+    position: fixed;
+    top: var(--mscart-top, 64px);
+    left: 12px;
+    right: 12px;
+    width: auto;
+    max-width: none;
+  }
+}
+
+/* ---- Per-template accents ---- */
+.vtg .mscart-badge { background: var(--vtg-accent); }
+.vtg .mscart a.mscart-view, .vtg .mscart .mscart-retry { background: var(--vtg-accent); }
+
+.atl .mscart-badge { background: var(--atl-forest); }
+.atl .mscart a.mscart-view, .atl .mscart .mscart-retry { background: var(--atl-forest); }
+
+.drft .mscart-badge { background: var(--drft-panel); color: var(--drft-panel-ink); }
+.drft .mscart a.mscart-view, .drft .mscart .mscart-retry { background: var(--drft-ink); }
+
+/* Classic: round white button pinned to the hero's top-right corner. It is
+   absolutely positioned, so the hero's layout is unchanged. */
+.hero > .mscart { position: absolute; top: 14px; right: 16px; z-index: 30; }
+.hero .mscart-btn {
+  width: 44px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  cursor: pointer;
+}
+.hero .mscart-btn:hover { background: rgba(255, 255, 255, 0.22); }
+.hero .mscart-btn svg { width: 22px; height: 22px; }
+.hero .mscart-badge { background: var(--gold-light); color: var(--wine-dark); top: -4px; right: -4px; }
+.hero .mscart a.mscart-view, .hero .mscart .mscart-retry { background: var(--wine); }

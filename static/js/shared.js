@@ -62,10 +62,55 @@ async function apiFetch(url, options = {}) {
   return await res.json();
 }
 
+// ─── Cart cookie (read by the shop microsites) ────────────────────────────
+// Mirrors the cart into the "clovical_mc" cookie so a shop microsite
+// (luckyfashion.clovical.in, ...) can show the cart icon + a read-only panel.
+// It holds ONLY id, size, colour and qty (max 20 lines), as
+// encodeURIComponent(JSON.stringify([[id, size, color, qty], ...])) — no names,
+// prices, images or personal data. localStorage stays the source of truth; the
+// microsite server treats this cookie as untrusted input.
+const CartCookie = {
+  NAME: "clovical_mc",
+  MAX_LINES: 20,
+  MAX_LEN: 3800,                 // keep well under the ~4 KB browser cookie limit
+  MAX_AGE: 60 * 60 * 24 * 30,    // 30 days, refreshed on every page load
+  _attrs(maxAge) {
+    const h = location.hostname.toLowerCase();
+    // Shared with shop subdomains on the real domain; host-only on localhost,
+    // *.up.railway.app and any other host.
+    const domain = (h === "clovical.in" || h.endsWith(".clovical.in")) ? "; Domain=.clovical.in" : "";
+    return "; Path=/" + domain + "; Max-Age=" + maxAge + "; SameSite=Lax" +
+      (location.protocol === "https:" ? "; Secure" : "");
+  },
+  // items: the cart lines to mirror (defaults to the current localStorage cart).
+  sync(items) {
+    try {
+      if (!Array.isArray(items)) items = Cart.get();
+      const lines = [];
+      for (const i of items) {
+        if (lines.length >= this.MAX_LINES) break;
+        if (!i || i.id === undefined || i.id === null) continue;
+        const qty = Math.max(1, Math.min(100, parseInt(i.qty, 10) || 1));
+        lines.push([String(i.id), String(i.size ?? ""), String(i.color ?? ""), qty]);
+      }
+      let value = encodeURIComponent(JSON.stringify(lines));
+      while (lines.length && value.length > this.MAX_LEN) {
+        lines.pop();
+        value = encodeURIComponent(JSON.stringify(lines));
+      }
+      if (!lines.length) { this.clear(); return; }
+      document.cookie = this.NAME + "=" + value + this._attrs(this.MAX_AGE);
+    } catch (e) { /* cookies blocked or cart unreadable: the cart itself is unaffected */ }
+  },
+  clear() {
+    try { document.cookie = this.NAME + "=" + this._attrs(0) + "; Expires=Thu, 01 Jan 1970 00:00:00 GMT"; } catch (e) {}
+  },
+};
+
 // ─── Cart ─────────────────────────────────────────────────────────────────
 const Cart = {
   get() { return JSON.parse(localStorage.getItem("clovical_cart") || "[]"); },
-  save(items) { localStorage.setItem("clovical_cart", JSON.stringify(items)); updateCartBadge(); CartSync.schedulePush(); },
+  save(items) { localStorage.setItem("clovical_cart", JSON.stringify(items)); CartCookie.sync(items); updateCartBadge(); CartSync.schedulePush(); },
   add(product, size, color) {
     const items = this.get();
     const existing = items.find(i => i.id === product.id && i.size === size && i.color === color);
@@ -110,7 +155,7 @@ const Cart = {
   // server still holds the old cart, and CartSync.init() merges it back into
   // the browser on the next page load (that is why ordered items reappeared).
   // So the empty cart is pushed to the server right away as well.
-  clear() { localStorage.removeItem("clovical_cart"); updateCartBadge(); CartSync.pushCleared(); }
+  clear() { localStorage.removeItem("clovical_cart"); CartCookie.clear(); updateCartBadge(); CartSync.pushCleared(); }
 };
 
 // ─── Stock check (sold-out lines) ─────────────────────────────────────────
@@ -253,6 +298,7 @@ const CartSync = {
     if (!removed || !removed.length) return;
     const ids = new Set(removed.map(r => String(r.id)));
     localStorage.setItem("clovical_cart", JSON.stringify(Cart.get().filter(i => !ids.has(String(i.id)))));
+    CartCookie.sync();
     updateCartBadge();
     const names = removed.map(r => r.name).join(", ");
     showToast(`${names} can't be ordered online, so it was removed from your cart. Please visit the shop.`, "warning");
@@ -408,6 +454,7 @@ function toggleMobileMenu() {
 
 // ─── Init ─────────────────────────────────────────────────────────────────
 document.addEventListener("DOMContentLoaded", () => {
+  CartCookie.sync();
   updateCartBadge();
   updateWishlistBadge();
   initPushForLoggedInCustomer();
