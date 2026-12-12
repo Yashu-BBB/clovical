@@ -318,6 +318,11 @@ async function loadOrders() {
         <td data-label="Delivery" style="font-size:0.75rem">
           ${(() => {
             const itemCount = groupCounts[o.checkout_group_id || o.id] || 1;
+            if (o.delivery_fee && o.delivery_fee > 0 && o.delivery_mode === 'self_ship') {
+              // Self-ship shops set their own fee (charged once per shop): it has
+              // nothing to do with Clovical's item-count surcharge, so no "Saved" badge.
+              return `<strong>${formatPrice(o.delivery_fee)}</strong><br><span style="color:var(--muted)">Shop's own fee</span>`;
+            }
             if (o.delivery_fee && o.delivery_fee > 0) {
               return `<strong>${formatPrice(o.delivery_fee)}</strong><br><span style="color:var(--muted)">${itemCount} item${itemCount > 1 ? 's' : ''}</span>`
                 + (itemCount === 1 ? `<br><span class="badge badge-success" style="margin-top:2px">💰 Saved ${formatPrice(SINGLE_ITEM_SAVINGS)}</span>` : '');

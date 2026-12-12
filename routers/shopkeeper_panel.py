@@ -14,6 +14,10 @@ from utils.notifications import check_out_of_stock
 from routers.shopkeeper_payouts import (
     order_payout, commission_taken, settlement_totals, fetch_payable_orders, _PAGE_SIZE,
 )
+from utils.plans import (
+    get_shopkeeper_plan, shop_ships_itself, get_self_ship_fee_map, set_self_ship_fee,
+    DEFAULT_SELF_SHIP_FEE, MAX_SELF_SHIP_FEE, _norm_id,
+)
 from utils.stock_utils import uses_variant_stock, merge_variant_stock_update, derive_total_from_variants
 
 logger = logging.getLogger(__name__)
@@ -408,3 +412,56 @@ async def my_payouts(
     except Exception as e:
         logger.error(f"Failed to fetch shopkeeper payouts for {sk_id}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to fetch your payments")
+
+
+# ─── SELF-SHIP DELIVERY FEE (Analytics page) ────────────────────────────────
+# Only shops on the self_ship plan deliver their own orders, so only they get to
+# set what customers pay for delivery (default Rs 50 until they change it).
+# The shop id comes ONLY from the logged-in session, and the plan is re-checked
+# on every write, so a shop can never set or read another shop's fee, and a
+# full / legacy shop (Clovical delivers) can't set one at all.
+
+class DeliveryFeeUpdate(BaseModel):
+    fee: float
+
+
+@router.get("/delivery-fee")
+async def my_delivery_fee(shopkeeper=Depends(require_shopkeeper)):
+    sk_id = shopkeeper["shopkeeper_id"]
+    try:
+        plan = await get_shopkeeper_plan(sk_id)
+        if not shop_ships_itself(plan):
+            return {"applicable": False}
+        fee_map = await get_self_ship_fee_map(fresh=True)
+        key = _norm_id(sk_id)
+        return {
+            "applicable": True,
+            "fee": fee_map.get(key, DEFAULT_SELF_SHIP_FEE),
+            "default": DEFAULT_SELF_SHIP_FEE,
+            "max": MAX_SELF_SHIP_FEE,
+            "is_default": key not in fee_map,
+        }
+    except Exception as e:
+        logger.error(f"Failed to fetch delivery fee for shopkeeper {sk_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to load your delivery fee")
+
+
+@router.put("/delivery-fee")
+async def update_my_delivery_fee(data: DeliveryFeeUpdate, shopkeeper=Depends(require_shopkeeper)):
+    sk_id = shopkeeper["shopkeeper_id"]
+    if not (0 <= data.fee <= MAX_SELF_SHIP_FEE):   # also rejects NaN
+        raise HTTPException(status_code=400, detail=f"Delivery fee must be between ₹0 and ₹{int(MAX_SELF_SHIP_FEE)}.")
+    try:
+        plan = await get_shopkeeper_plan(sk_id)
+    except Exception as e:
+        logger.error(f"Plan lookup failed on delivery fee update for {sk_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=503, detail="Couldn't verify your plan right now. Please try again.")
+    if not shop_ships_itself(plan):
+        raise HTTPException(status_code=403, detail="Only shops on the self-ship plan can set their own delivery fee.")
+    try:
+        saved = await set_self_ship_fee(sk_id, data.fee)
+        logger.info(f"Shopkeeper {sk_id} set self-ship delivery fee to {saved}")
+        return {"success": True, "fee": saved}
+    except Exception as e:
+        logger.error(f"Failed to save delivery fee for shopkeeper {sk_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to save your delivery fee")

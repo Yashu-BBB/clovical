@@ -93,6 +93,26 @@
 
       <div id="analytics-content" style="display:none">
 
+        <!-- 0. DELIVERY FEE (self-ship shops only; hidden for everyone else) -->
+        <div id="delivery-fee-section" style="display:none">
+          <div class="section-head">🚚 Your Delivery Fee</div>
+          <div class="panel" style="margin-bottom:20px">
+            <p style="font-size:0.86rem;color:var(--muted);margin-bottom:12px;line-height:1.5">
+              You deliver your own orders, so you decide what customers pay for delivery.
+              It is charged once per order placed with your shop and applies to all your products.
+              Until you change it, it stays at <b id="fee-default">₹50</b>.
+            </p>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+              <span style="font-weight:700">₹</span>
+              <input type="number" id="fee-input" min="0" max="1000" step="1" inputmode="numeric"
+                     style="width:120px;padding:10px 12px;border:1.5px solid var(--border);border-radius:8px;font-size:1rem"
+                     onkeydown="if(event.key==='Enter')saveDeliveryFee()">
+              <button class="btn btn-primary btn-sm" id="fee-save" onclick="saveDeliveryFee()">Save</button>
+              <span id="fee-status" style="font-size:0.8rem;color:var(--muted)"></span>
+            </div>
+          </div>
+        </div>
+
         <!-- 1. EARNINGS -->
         <div class="section-head">💰 Earnings</div>
         <div class="stat-grid" id="earnings-stats"></div>
@@ -340,12 +360,54 @@ function renderPayoutOrders() {
   }).join('');
 }
 
+// ── Delivery fee (self-ship shops only) ─────────────────────────────────
+async function loadDeliveryFee() {
+  try {
+    const d = await apiFetch('/api/shopkeeper/delivery-fee');
+    const sec = document.getElementById('delivery-fee-section');
+    if (!d || !d.applicable) { sec.style.display = 'none'; return; }
+    document.getElementById('fee-default').textContent = money(d.default);
+    document.getElementById('fee-input').value = d.fee;
+    document.getElementById('fee-status').textContent = d.is_default ? 'Currently the default fee.' : '';
+    sec.style.display = 'block';
+  } catch (e) { /* section stays hidden; the rest of the page is unaffected */ }
+}
+
+async function saveDeliveryFee() {
+  const input = document.getElementById('fee-input');
+  const status = document.getElementById('fee-status');
+  const btn = document.getElementById('fee-save');
+  const raw = input.value.trim();
+  const fee = Number(raw);
+  if (raw === '' || !isFinite(fee) || fee < 0 || fee > 1000) {
+    status.style.color = '#8A2B2B';
+    status.textContent = 'Enter an amount between ₹0 and ₹1000.';
+    return;
+  }
+  btn.disabled = true;
+  status.style.color = 'var(--muted)';
+  status.textContent = 'Saving...';
+  try {
+    const d = await apiFetch('/api/shopkeeper/delivery-fee', { method: 'PUT', body: JSON.stringify({ fee }) });
+    input.value = d.fee;
+    status.style.color = '#1B6B3A';
+    status.textContent = `Saved. Customers now pay ${money(d.fee)} delivery.`;
+    if (typeof showToast === 'function') showToast('Delivery fee updated', 'success');
+  } catch (e) {
+    status.style.color = '#8A2B2B';
+    status.textContent = (e && e.message) || 'Could not save. Please try again.';
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 async function skLogout() {
   await apiFetch('/api/shopkeeper-auth/logout', { method: 'POST' });
   window.location = '/shopkeeper/login';
 }
 
 loadAnalytics();
+loadDeliveryFee();
 </script>
 </body>
 </html>

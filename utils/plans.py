@@ -45,7 +45,7 @@ import uuid
 from typing import Optional
 
 from utils.db import supabase_admin, run_query
-from utils.cache import two_layer_get, two_layer_set
+from utils.cache import two_layer_get, two_layer_set, two_layer_clear_pattern
 
 logger = logging.getLogger(__name__)
 
@@ -261,6 +261,80 @@ async def orderability(product_ids: list) -> dict:
 
 
 # ═══════════════════════════════════════════════════════════════════════════
+# Self-ship delivery fee (set by the shop itself)
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# A shop on the self_ship plan delivers its own orders, so IT decides what the
+# customer pays for delivery. The value is stored in the existing `settings`
+# table (key "self_ship_fee:<shopkeeper_id>") so no schema change is needed.
+# No row = the shop never set one = DEFAULT_SELF_SHIP_FEE.
+#
+# This replaces the old "self-ship items carry no delivery fee" rule. It does
+# NOT touch Clovical's own fee (base + item-count + COD surcharge), which still
+# applies, unchanged, to full / legacy shops.
+
+DEFAULT_SELF_SHIP_FEE = 50.0
+MAX_SELF_SHIP_FEE = 1000.0
+SELF_SHIP_FEE_PREFIX = "self_ship_fee:"
+SELF_SHIP_FEE_MAP_KEY = "shipfee:map"
+_SELF_SHIP_FEE_TTL = 60
+
+
+def _clean_fee(value) -> Optional[float]:
+    """A valid fee (0 .. MAX) rounded to 2 places, or None if unusable."""
+    try:
+        fee = round(float(str(value).strip()), 2)
+    except (TypeError, ValueError):
+        return None
+    if fee != fee or fee < 0 or fee > MAX_SELF_SHIP_FEE:   # fee != fee catches NaN
+        return None
+    return fee
+
+
+async def get_self_ship_fee_map(fresh: bool = False) -> dict:
+    """{ "12": 40.0, ... } — only shops that have set a fee. Raises if the
+    lookup breaks; callers decide what to do (create_order fails closed).
+    fresh=True skips the cache — create_order uses it so the amount it freezes
+    on an order is never a few seconds stale."""
+    if not fresh:
+        cached = await two_layer_get(SELF_SHIP_FEE_MAP_KEY)
+        if cached is not None:
+            return cached
+    res = await run_query(
+        supabase_admin.table("settings").select("key,value").like("key", f"{SELF_SHIP_FEE_PREFIX}%")
+    )
+    out: dict = {}
+    for row in (res.data or []):
+        sk = _norm_id(str(row.get("key", ""))[len(SELF_SHIP_FEE_PREFIX):])
+        fee = _clean_fee(row.get("value"))
+        if sk is not None and fee is not None:
+            out[sk] = fee
+    await two_layer_set(SELF_SHIP_FEE_MAP_KEY, out, redis_ttl=_SELF_SHIP_FEE_TTL, mem_ttl=_SELF_SHIP_FEE_TTL)
+    return out
+
+
+async def get_self_ship_fee(shopkeeper_id) -> float:
+    """This shop's delivery fee, or DEFAULT_SELF_SHIP_FEE if never set."""
+    sk = _norm_id(shopkeeper_id)
+    if sk is None:
+        return DEFAULT_SELF_SHIP_FEE
+    return (await get_self_ship_fee_map()).get(sk, DEFAULT_SELF_SHIP_FEE)
+
+
+async def set_self_ship_fee(shopkeeper_id, fee) -> float:
+    """Saves the fee (validated) and clears the cached map. Returns the saved fee."""
+    sk = _norm_id(shopkeeper_id)
+    clean = _clean_fee(fee)
+    if sk is None or clean is None:
+        raise ValueError("invalid shopkeeper or fee")
+    await run_query(
+        supabase_admin.table("settings").upsert({"key": f"{SELF_SHIP_FEE_PREFIX}{sk}", "value": str(clean)})
+    )
+    await two_layer_clear_pattern(SELF_SHIP_FEE_MAP_KEY)
+    return clean
+
+
+# ═══════════════════════════════════════════════════════════════════════════
 # Payment mode (prepaid-only shops)
 # ═══════════════════════════════════════════════════════════════════════════
 
@@ -364,13 +438,26 @@ async def orderability_with_payment(product_ids: list) -> dict:
     except Exception as e:
         logger.error(f"Payment lookup failed for orderability: {e}", exc_info=True)
         modes, lookup_ok = {}, False
+    try:
+        fee_map = await get_self_ship_fee_map()
+    except Exception as e:
+        logger.error(f"Self-ship fee lookup failed for orderability: {e}", exc_info=True)
+        fee_map = {}   # display only: create_order recomputes the real fee itself
     out = {}
     for pid, v in info.items():
         orderable = can_order(v["plan"])
         prepaid = (not lookup_ok) or (modes.get(pid) == PAYMENT_PREPAID_ONLY)
-        out[pid] = {
+        ships = shop_ships_itself(v["plan"])
+        sk = _norm_id(v.get("shopkeeper_id"))
+        entry = {
             "can_order": orderable,
-            "ships_itself": shop_ships_itself(v["plan"]),
+            "ships_itself": ships,
             "prepaid_only": bool(orderable and prepaid),
         }
+        if ships and sk is not None:
+            # One delivery per shop: the page groups self-ship items by shop_key
+            # and charges each shop's fee once.
+            entry["shop_key"] = sk
+            entry["shop_delivery_fee"] = fee_map.get(sk, DEFAULT_SELF_SHIP_FEE)
+        out[pid] = entry
     return out

@@ -26,7 +26,7 @@ from utils.stock_utils import (
 from utils.sms_utils import send_order_sms
 from utils.plans import (
     plans_for_products, can_order, delivery_mode_for_plan, order_is_self_ship,
-    MODE_SELF_SHIP, MODE_LEGACY,
+    MODE_SELF_SHIP, MODE_LEGACY, get_self_ship_fee_map, DEFAULT_SELF_SHIP_FEE, _norm_id,
     payment_modes_for_info, PAYMENT_PREPAID_ONLY,
 )
 # Reused as-is for the Cashfree path below — create_order() must never
@@ -842,8 +842,9 @@ async def create_order(order: OrderRequest, request: Request, customer=Depends(r
     # showcase item is rejected without touching stock. This fails CLOSED: if
     # the plan can't be determined, no order is created.
     #   showcase  -> rejected here (details-only shop)
-    #   self_ship -> the shop ships it: no delivery fee, no COD surcharge, no
-    #                Nimbuspost; stamped on the row as delivery_mode
+    #   self_ship -> the shop ships it: charged the shop's OWN delivery fee
+    #                (default Rs 50), no COD surcharge, no Nimbuspost;
+    #                stamped on the row as delivery_mode
     #   full / no plan (legacy) -> exactly as before
     try:
         item_pids = [str(uuid.UUID(str(i.product_id))) for i in order.items]
@@ -911,9 +912,8 @@ async def create_order(order: OrderRequest, request: Request, customer=Depends(r
         for pid in item_pids
     }
     # Only units from full / legacy shops are delivered by Clovical, so only
-    # they carry a delivery fee. An all-self_ship cart pays no delivery fee and
-    # no COD surcharge; a mixed cart is charged as if it had only the
-    # full/legacy items.
+    # they carry Clovical's delivery fee (base + item surcharge + COD). Self-ship
+    # items are charged their shop's own fee separately, below.
     chargeable_units = sum(
         line.qty for pid, line in zip(item_pids, order.items) if mode_by_pid[pid] != MODE_SELF_SHIP
     )
@@ -921,9 +921,32 @@ async def create_order(order: OrderRequest, request: Request, customer=Depends(r
         base_delivery_fee = await get_delivery_fee()
         item_surcharge = calc_item_count_surcharge(chargeable_units)
         cod_extra = COD_SURCHARGE if order.payment_method == "cod" else 0.0
-        total_delivery_fee = base_delivery_fee + item_surcharge + cod_extra
+        clovical_delivery_fee = base_delivery_fee + item_surcharge + cod_extra
     else:
-        total_delivery_fee = 0.0
+        clovical_delivery_fee = 0.0
+
+    # Self-ship shops set their OWN delivery fee (default Rs 50). It is charged
+    # once per shop in the cart, independent of Clovical's fee above (no item
+    # surcharge, no COD surcharge: the shop collects its own cash). Read fresh
+    # from the DB so the frozen amount is never stale, and fail CLOSED so a
+    # broken lookup can't silently under- or over-charge.
+    self_ship_fee_by_shop: dict = {}
+    self_ship_shop_by_pid: dict = {}
+    for pid in item_pids:
+        if mode_by_pid[pid] == MODE_SELF_SHIP:
+            sk = _norm_id((plan_by_pid.get(pid) or {}).get("shopkeeper_id"))
+            if sk is not None:
+                self_ship_shop_by_pid[pid] = sk
+    if self_ship_shop_by_pid:
+        try:
+            fee_map = await get_self_ship_fee_map(fresh=True)
+        except Exception as e:
+            logger.error(f"Self-ship fee lookup failed during create_order: {e}", exc_info=True)
+            raise HTTPException(status_code=503, detail="We couldn't work out the delivery fee for your cart right now. Please try again in a moment.")
+        for sk in set(self_ship_shop_by_pid.values()):
+            self_ship_fee_by_shop[sk] = fee_map.get(sk, DEFAULT_SELF_SHIP_FEE)
+
+    total_delivery_fee = clovical_delivery_fee + sum(self_ship_fee_by_shop.values())
 
     # checkout_group_id ties every order row created from this one checkout
     # together — one per distinct product/size/colour/qty-unit in the cart.
@@ -950,7 +973,8 @@ async def create_order(order: OrderRequest, request: Request, customer=Depends(r
     # checkout never leaves a partial order behind.
     created_lines: list[dict] = []   # for rollback + notifications
     main_image_url_for_response = None
-    delivery_fee_remaining = total_delivery_fee  # assigned to the first row that Clovical delivers
+    delivery_fee_remaining = clovical_delivery_fee  # assigned to the first row that Clovical delivers
+    self_ship_fee_remaining = dict(self_ship_fee_by_shop)  # each shop's fee goes on that shop's first row
 
     async def _rollback_created_lines():
         for line in reversed(created_lines):
@@ -1024,9 +1048,9 @@ async def create_order(order: OrderRequest, request: Request, customer=Depends(r
             if main_image_url_for_response is None:
                 main_image_url_for_response = main_image_url
 
-            # The whole checkout's delivery fee lands entirely on the first
-            # order row Clovical delivers (self_ship rows always get 0) —
-            # every other row gets 0. This keeps "sum(delivery_fee) across the group" the
+            # Clovical's delivery fee lands entirely on the first order row
+            # Clovical delivers; each self-ship shop's own fee lands on that
+            # shop's first row — every other row gets 0. This keeps "sum(delivery_fee) across the group" the
             # correct total (used by payments.py for Cashfree, and by the
             # admin panel) without splitting one indivisible shipping fee
             # awkwardly across several product rows.
@@ -1061,7 +1085,9 @@ async def create_order(order: OrderRequest, request: Request, customer=Depends(r
             for _ in range(cart_item.qty):
                 row = dict(row_template)
                 if row_mode == MODE_SELF_SHIP:
-                    row["delivery_fee"] = 0.0     # the shop delivers; never carries the fee
+                    # the shop delivers: it carries ITS OWN fee, once per shop
+                    shop_sk = self_ship_shop_by_pid.get(str(uuid.UUID(str(cart_item.product_id))))
+                    row["delivery_fee"] = self_ship_fee_remaining.pop(shop_sk, 0.0) if shop_sk is not None else 0.0
                 else:
                     row["delivery_fee"] = delivery_fee_remaining
                     delivery_fee_remaining = 0.0

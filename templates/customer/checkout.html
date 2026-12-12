@@ -807,8 +807,13 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
       <div class="summary-card">
         <div class="summary-card-title">Your Order</div>
         <div id="summary-items"></div>
-        <div class="summary-total-row" id="summary-delivery-row" style="display:none;padding-top:14px;margin-top:0;border-top:none">
-          <span class="total-label" style="text-transform:none;letter-spacing:normal;font-size:0.85rem">Delivery Fee</span>
+        <div class="summary-total-row" style="padding-top:14px;margin-top:0;border-top:none">
+          <span class="total-label" style="text-transform:none;letter-spacing:normal;font-size:0.85rem">Items</span>
+          <span style="font-weight:700;font-size:0.95rem" id="summary-subtotal"></span>
+        </div>
+        <div id="summary-fee-lines"></div>
+        <div class="summary-total-row" id="summary-delivery-row" style="display:none;padding-top:6px;margin-top:0;border-top:none">
+          <span class="total-label" style="text-transform:none;letter-spacing:normal;font-size:0.85rem">Total delivery</span>
           <span style="font-weight:700;font-size:0.95rem" id="summary-delivery-fee"></span>
         </div>
         <div class="summary-total-row">
@@ -855,12 +860,37 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
     function chargeableUnits() {
       return Cart.get().reduce((n, i) => n + (flagFor(i).ships_itself ? 0 : (i.qty || 1)), 0);
     }
-    // Mirrors create_order(): no fee at all when every item ships from its shop;
-    // otherwise base + item surcharge (chargeable units only) + COD surcharge.
-    function computeDeliveryFee() {
+    // Self-ship shops set their own delivery fee. It is charged ONCE per shop in
+    // the cart (no item surcharge, no COD surcharge) — mirrors create_order().
+    function selfShipFeeList() {
+      const perShop = {};
+      Cart.get().forEach(i => {
+        const f = flagFor(i);
+        if (f.ships_itself && f.can_order) {
+          const key = f.shop_key || String(i.id).toLowerCase();
+          perShop[key] = (typeof f.shop_delivery_fee === "number") ? f.shop_delivery_fee : 50;
+        }
+      });
+      return Object.values(perShop);
+    }
+    function selfShipFee() { return selfShipFeeList().reduce((a, b) => a + b, 0); }
+    // Every fee that makes up the delivery charge, as labelled lines.
+    function feeLines() {
+      const lines = [];
       const units = chargeableUnits();
-      if (units === 0) return 0;
-      return deliveryFee + calcItemCountSurcharge(units) + (selectedPaymentMethod === "cod" ? COD_SURCHARGE : 0);
+      if (units > 0) {
+        lines.push({ label: "Delivery fee", amount: deliveryFee });
+        const surcharge = calcItemCountSurcharge(units);
+        if (surcharge > 0) lines.push({ label: `Extra items (${units} items)`, amount: surcharge });
+        if (selectedPaymentMethod === "cod") lines.push({ label: "Cash on delivery charge", amount: COD_SURCHARGE });
+      }
+      const shopFees = selfShipFeeList();
+      shopFees.forEach((f, idx) => lines.push({ label: shopFees.length > 1 ? `Shop delivery fee (shop ${idx + 1})` : "Shop delivery fee", amount: f }));
+      return lines.filter(l => l.amount > 0);
+    }
+    // Mirrors create_order(): the total is every fee line added together.
+    function computeDeliveryFee() {
+      return feeLines().reduce((a, l) => a + l.amount, 0);
     }
 
     async function loadPlanFlags() {
@@ -1251,12 +1281,20 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
       // the courier) and COD adds a further flat surcharge — both shown
       // here as soon as they apply, and both re-applied independently by
       // the backend when the order is actually created.
-      // Items from shops that ship themselves carry no delivery fee and no
-      // COD surcharge; in a mixed cart only the other items are charged.
+      // Items from shops that ship themselves are charged that shop's own
+      // delivery fee (once per shop) and no COD surcharge; the rest of the
+      // cart is charged Clovical's fee as usual.
       const effectiveDeliveryFee = computeDeliveryFee();
       const total = subtotal + effectiveDeliveryFee;
       renderUnorderableAlert();
       updateOrderButtonState();
+
+      document.getElementById("summary-subtotal").textContent = formatPrice(subtotal);
+      document.getElementById("summary-fee-lines").innerHTML = feeLines().map(l => `
+        <div class="summary-total-row" style="padding-top:6px;margin-top:0;border-top:none">
+          <span class="total-label" style="text-transform:none;letter-spacing:normal;font-size:0.8rem;color:var(--muted)">${l.label}</span>
+          <span style="font-size:0.85rem">${formatPrice(l.amount)}</span>
+        </div>`).join("");
 
       if (effectiveDeliveryFee > 0) {
         document.getElementById("summary-delivery-row").style.display = "flex";
